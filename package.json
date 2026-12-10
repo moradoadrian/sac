@@ -1,0 +1,38 @@
+{
+  "name": "sac-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SAC — Sistema de Acceso y Control Residencial (SaaS multi-tenant)",
+  "packageManager": "pnpm@10.6.5",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @sac/api dev",
+    "dev:web": "pnpm --filter @sac/web dev",
+    "build": "pnpm --filter @sac/shared-types build && pnpm --filter @sac/api build && pnpm --filter @sac/web build",
+    "build:types": "pnpm --filter @sac/shared-types build",
+    "build:api": "pnpm --filter @sac/api build",
+    "build:web": "pnpm --filter @sac/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @sac/api test && pnpm --filter @sac/web test",
+    "test:api": "pnpm --filter @sac/api test",
+    "test:api:e2e": "pnpm --filter @sac/api test:e2e",
+    "test:web": "pnpm --filter @sac/web test",
+    "prisma:generate": "pnpm --filter @sac/api prisma:generate",
+    "prisma:migrate": "pnpm --filter @sac/api prisma:migrate",
+    "prisma:deploy": "pnpm --filter @sac/api prisma:deploy",
+    "prisma:seed": "pnpm --filter @sac/api prisma:seed",
+    "prisma:studio": "pnpm --filter @sac/api prisma:studio"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "argon2",
+      "esbuild",
+      "prisma"
+    ]
+  }
+}

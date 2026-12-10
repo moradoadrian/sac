@@ -1,0 +1,25 @@
+@layer theme, base, primevue, utilities;
+@import "tailwindcss";
+@import "primeicons/primeicons.css";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --color-sac-navy: #0f172a;
+  --color-sac-navy-soft: #1e293b;
+  --color-sac-primary: #2563eb;
+  --color-sac-primary-hover: #1d4ed8;
+  --color-sac-surface: #ffffff;
+  --color-sac-canvas: #f8fafc;
+  --color-sac-border: #e2e8f0;
+  --color-sac-success: #16a34a;
+  --color-sac-danger: #dc2626;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  font-family: var(--font-sans);
+  background-color: var(--color-sac-canvas);
+  color: #0f172a;
+}

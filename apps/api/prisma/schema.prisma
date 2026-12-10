@@ -1,0 +1,720 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum PropertyType {
+  HOUSE
+  APARTMENT
+  LOT
+  COMMERCIAL
+}
+
+enum ResidentRelationship {
+  OWNER
+  FAMILY
+  TENANT
+}
+
+enum VehicleType {
+  CAR
+  SUV
+  PICKUP
+  MOTORCYCLE
+  VAN
+  OTHER
+}
+
+enum InvitationType {
+  SINGLE_USE
+  MULTIPLE_USE
+}
+
+enum InvitationStatus {
+  PENDING
+  ACTIVE
+  USED
+  EXPIRED
+  REVOKED
+  CANCELLED
+}
+
+enum InvitationEventType {
+  CREATED
+  TOKEN_GENERATED
+  TOKEN_REGENERATED
+  VALIDATED
+  REJECTED
+  USED
+  REVOKED
+  CANCELLED
+  EXPIRED
+}
+
+enum AccessPointType {
+  MAIN_GATE
+  PEDESTRIAN
+  SERVICE
+  PARKING
+  OTHER
+}
+
+enum AccessDeviceType {
+  QR_SCANNER
+  TABLET
+  BARRIER_CONTROLLER
+  LPR_CAMERA
+  CAMERA
+  ACCESS_TERMINAL
+  OTHER
+}
+
+enum AccessDeviceStatus {
+  ONLINE
+  OFFLINE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum AccessDirection {
+  ENTRY
+  EXIT
+}
+
+enum AccessMethod {
+  QR
+  MANUAL
+  RESIDENT_TAG
+}
+
+enum AccessEventResult {
+  AUTHORIZED
+  DENIED
+  EXPIRED
+  REVOKED
+  ALREADY_USED
+  LIMIT_REACHED
+}
+
+enum NotificationType {
+  VISITOR_ARRIVED
+  VISITOR_LEFT
+  ACCESS_DENIED
+  SYSTEM
+}
+
+// =============================================================================
+// USUARIOS, AUTENTICACIÓN Y MULTI-TENANCY
+// =============================================================================
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  email               String    @unique @db.VarChar(255)
+  passwordHash        String    @map("password_hash")
+  firstName           String    @map("first_name") @db.VarChar(100)
+  lastName            String    @map("last_name") @db.VarChar(100)
+  phone               String?   @db.VarChar(30)
+  isActive            Boolean   @default(true) @map("is_active")
+  lastLoginAt         DateTime? @map("last_login_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  platformAdmin       PlatformAdmin?
+  memberships         ResidentialMember[]
+  refreshSessions     RefreshSession[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs           AuditLog[]          @relation("AuditActor")
+  notifications       Notification[]      @relation("UserNotifications")
+  pushSubscriptions   PushSubscription[]  @relation("UserPushSubscriptions")
+
+  @@index([isActive])
+  @@map("users")
+}
+
+model PlatformAdmin {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  isActive  Boolean  @default(true) @map("is_active")
+  notes     String?  @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@map("platform_admins")
+}
+
+model RefreshSession {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  activeResidentialId String?   @map("active_residential_id") @db.Uuid
+  tokenHash           String    @unique @map("token_hash") @db.VarChar(128)
+  userAgent           String?   @map("user_agent") @db.VarChar(512)
+  ipAddress           String?   @map("ip_address") @db.VarChar(64)
+  expiresAt           DateTime  @map("expires_at")
+  revokedAt           DateTime? @map("revoked_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeResidential Residential? @relation(fields: [activeResidentialId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("refresh_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(128)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}
+
+model Residential {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(150)
+  slug         String   @unique @db.VarChar(120)
+  address      String?  @db.VarChar(300)
+  city         String?  @db.VarChar(100)
+  state        String?  @db.VarChar(100)
+  country      String?  @default("MX") @db.VarChar(60)
+  postalCode   String?  @map("postal_code") @db.VarChar(20)
+  timezone     String   @default("America/Mexico_City") @db.VarChar(64)
+  contactEmail String?  @map("contact_email") @db.VarChar(255)
+  contactPhone String?  @map("contact_phone") @db.VarChar(30)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  members            ResidentialMember[]
+  customRoles        Role[]
+  properties         Property[]
+  propertyResidents  PropertyResident[]
+  authorizedContacts AuthorizedContact[]
+  vehicles           Vehicle[]
+  visitors           Visitor[]
+  invitations        Invitation[]
+  invitationTokens   InvitationToken[]
+  invitationVehicles InvitationVehicle[]
+  invitationEvents   InvitationEvent[]
+  accessPoints       AccessPoint[]
+  accessDevices      AccessDevice[]
+  accessEvents       AccessEvent[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+  pushSubscriptions  PushSubscription[]
+  refreshSessions    RefreshSession[]
+
+  @@index([isActive])
+  @@map("residentials")
+}
+
+model ResidentialMember {
+  id            String           @id @default(uuid()) @db.Uuid
+  residentialId String           @map("residential_id") @db.Uuid
+  userId        String           @map("user_id") @db.Uuid
+  status        MembershipStatus @default(ACTIVE)
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  residential       Residential        @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  user              User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  memberRoles               MemberRole[]
+  propertyResidents         PropertyResident[]
+  createdAuthorizedContacts AuthorizedContact[] @relation("AuthorizedContactCreator")
+  vehicles                  Vehicle[]
+  createdInvites    Invitation[]       @relation("InvitationCreator")
+  guardAccessEvents AccessEvent[]      @relation("GuardAccessEvents")
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, userId])
+  @@index([userId, status])
+  @@index([residentialId, status])
+  @@map("residential_members")
+}
+
+model Role {
+  id            String   @id @default(uuid()) @db.Uuid
+  code          String   @db.VarChar(50)
+  name          String   @db.VarChar(100)
+  description   String?  @db.VarChar(300)
+  isSystem      Boolean  @default(true) @map("is_system")
+  residentialId String?  @map("residential_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  residential     Residential?     @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  rolePermissions RolePermission[]
+  memberRoles     MemberRole[]
+
+  @@unique([code, residentialId])
+  @@index([code])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(80)
+  resource    String   @db.VarChar(50)
+  action      String   @db.VarChar(50)
+  description String?  @db.VarChar(300)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@index([resource])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model MemberRole {
+  id            String   @id @default(uuid()) @db.Uuid
+  residentialId String   @map("residential_id") @db.Uuid
+  memberId      String   @map("member_id") @db.Uuid
+  roleId        String   @map("role_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  member ResidentialMember @relation(fields: [memberId, residentialId], references: [id, residentialId], onDelete: Cascade)
+  role   Role              @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([memberId, roleId])
+  @@index([residentialId, memberId])
+  @@map("member_roles")
+}
+
+// =============================================================================
+// VIVIENDAS Y RESIDENTES
+// =============================================================================
+
+model Property {
+  id            String       @id @default(uuid()) @db.Uuid
+  residentialId String       @map("residential_id") @db.Uuid
+  identifier    String       @db.VarChar(60)
+  type          PropertyType @default(HOUSE)
+  street        String?      @db.VarChar(150)
+  building      String?      @db.VarChar(80)
+  floor         String?      @db.VarChar(30)
+  notes         String?      @db.VarChar(500)
+  isActive      Boolean      @default(true) @map("is_active")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  residential        Residential         @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  propertyResidents  PropertyResident[]
+  authorizedContacts AuthorizedContact[]
+  vehicles           Vehicle[]
+  invitations       Invitation[]
+  accessEvents      AccessEvent[]
+  notifications     Notification[]
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, identifier])
+  @@index([residentialId, isActive])
+  @@map("properties")
+}
+
+model PropertyResident {
+  id                   String               @id @default(uuid()) @db.Uuid
+  residentialId        String               @map("residential_id") @db.Uuid
+  propertyId           String               @map("property_id") @db.Uuid
+  userId               String               @map("user_id") @db.Uuid
+  relationship         ResidentRelationship @default(OWNER)
+  isPrimary            Boolean              @default(false) @map("is_primary")
+  canCreateInvitations Boolean              @default(true) @map("can_create_invitations")
+  isActive             Boolean              @default(true) @map("is_active")
+  validFrom            DateTime?            @map("valid_from")
+  validUntil           DateTime?            @map("valid_until")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+
+  residential Residential       @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  property    Property          @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  member      ResidentialMember @relation(fields: [residentialId, userId], references: [residentialId, userId], onDelete: Restrict)
+
+  @@unique([residentialId, propertyId, userId])
+  @@index([residentialId, propertyId, isActive])
+  @@index([residentialId, userId, isActive])
+  @@index([residentialId, validUntil])
+  @@map("property_residents")
+}
+
+model AuthorizedContact {
+  id              String    @id @default(uuid()) @db.Uuid
+  residentialId   String    @map("residential_id") @db.Uuid
+  propertyId      String    @map("property_id") @db.Uuid
+  fullName        String    @map("full_name") @db.VarChar(180)
+  phone           String    @db.VarChar(30)
+  email           String?   @db.VarChar(255)
+  relationship    String    @db.VarChar(80)
+  notes           String?   @db.VarChar(500)
+  isActive        Boolean   @default(true) @map("is_active")
+  validFrom       DateTime? @map("valid_from")
+  validUntil      DateTime? @map("valid_until")
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  residential Residential        @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  property    Property           @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  createdBy   ResidentialMember? @relation("AuthorizedContactCreator", fields: [residentialId, createdByUserId], references: [residentialId, userId], onDelete: Restrict)
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, propertyId, phone])
+  @@index([residentialId, propertyId, isActive])
+  @@index([residentialId, validUntil])
+  @@map("authorized_contacts")
+}
+
+model Vehicle {
+  id            String      @id @default(uuid()) @db.Uuid
+  residentialId String      @map("residential_id") @db.Uuid
+  propertyId    String?     @map("property_id") @db.Uuid
+  ownerUserId   String      @map("owner_user_id") @db.Uuid
+  licensePlate  String      @map("license_plate") @db.VarChar(20)
+  vehicleType   VehicleType @default(CAR) @map("vehicle_type")
+  brand         String?     @db.VarChar(60)
+  model         String?     @db.VarChar(60)
+  color         String?     @db.VarChar(40)
+  year          Int?
+  isActive      Boolean     @default(true) @map("is_active")
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  residential  Residential       @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  property     Property?         @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  ownerMember  ResidentialMember @relation(fields: [residentialId, ownerUserId], references: [residentialId, userId], onDelete: Restrict)
+  accessEvents AccessEvent[]
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, licensePlate])
+  @@index([residentialId, isActive])
+  @@index([residentialId, propertyId])
+  @@index([residentialId, ownerUserId])
+  @@map("vehicles")
+}
+
+// =============================================================================
+// VISITANTES E INVITACIONES (QR sin datos sensibles)
+// =============================================================================
+
+model Visitor {
+  id             String   @id @default(uuid()) @db.Uuid
+  residentialId  String   @map("residential_id") @db.Uuid
+  fullName       String   @map("full_name") @db.VarChar(180)
+  phone          String?  @db.VarChar(30)
+  email          String?  @db.VarChar(255)
+  documentType   String?  @map("document_type") @db.VarChar(40)
+  documentLast4  String?  @map("document_last4") @db.VarChar(10)
+  notes          String?  @db.VarChar(500)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  residential  Residential   @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  invitations  Invitation[]
+  accessEvents AccessEvent[]
+
+  @@unique([id, residentialId])
+  @@index([residentialId, fullName])
+  @@index([residentialId, phone])
+  @@index([residentialId, isActive])
+  @@map("visitors")
+}
+
+model Invitation {
+  id              String           @id @default(uuid()) @db.Uuid
+  residentialId   String           @map("residential_id") @db.Uuid
+  propertyId      String           @map("property_id") @db.Uuid
+  visitorId       String           @map("visitor_id") @db.Uuid
+  createdByUserId String           @map("created_by_user_id") @db.Uuid
+  type            InvitationType   @default(SINGLE_USE)
+  status          InvitationStatus @default(ACTIVE)
+  validFrom       DateTime         @map("valid_from")
+  validUntil      DateTime         @map("valid_until")
+  maxEntries      Int              @default(1) @map("max_entries")
+  entriesCount    Int              @default(0) @map("entries_count")
+  companionsCount Int              @default(0) @map("companions_count")
+  purpose         String?          @db.VarChar(200)
+  notes           String?          @db.VarChar(500)
+  revokedAt       DateTime?        @map("revoked_at")
+  cancelledAt     DateTime?        @map("cancelled_at")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  residential   Residential         @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  property      Property            @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  visitor       Visitor             @relation(fields: [visitorId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  createdBy     ResidentialMember   @relation("InvitationCreator", fields: [residentialId, createdByUserId], references: [residentialId, userId], onDelete: Restrict)
+  tokens        InvitationToken[]
+  vehicles      InvitationVehicle[]
+  events        InvitationEvent[]
+  accessEvents  AccessEvent[]
+
+  @@unique([id, residentialId])
+  @@index([residentialId, status, validUntil])
+  @@index([residentialId, propertyId])
+  @@index([residentialId, createdByUserId])
+  @@map("invitations")
+}
+
+model InvitationToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  residentialId String    @map("residential_id") @db.Uuid
+  invitationId  String    @map("invitation_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash") @db.VarChar(128)
+  expiresAt     DateTime  @map("expires_at")
+  usedAt        DateTime? @map("used_at")
+  revokedAt     DateTime? @map("revoked_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  residential Residential @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  invitation  Invitation  @relation(fields: [invitationId, residentialId], references: [id, residentialId], onDelete: Cascade)
+
+  @@index([residentialId, invitationId])
+  @@index([expiresAt])
+  @@map("invitation_tokens")
+}
+
+model InvitationVehicle {
+  id            String       @id @default(uuid()) @db.Uuid
+  residentialId String       @map("residential_id") @db.Uuid
+  invitationId  String       @map("invitation_id") @db.Uuid
+  licensePlate  String       @map("license_plate") @db.VarChar(20)
+  vehicleType   VehicleType? @map("vehicle_type")
+  brand         String?      @db.VarChar(60)
+  model         String?      @db.VarChar(60)
+  color         String?      @db.VarChar(40)
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  residential Residential @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  invitation  Invitation  @relation(fields: [invitationId, residentialId], references: [id, residentialId], onDelete: Cascade)
+
+  @@index([residentialId, invitationId])
+  @@index([residentialId, licensePlate])
+  @@map("invitation_vehicles")
+}
+
+model InvitationEvent {
+  id            String              @id @default(uuid()) @db.Uuid
+  residentialId String              @map("residential_id") @db.Uuid
+  invitationId  String              @map("invitation_id") @db.Uuid
+  eventType     InvitationEventType @map("event_type")
+  actorUserId   String?             @map("actor_user_id") @db.Uuid
+  metadata      Json?
+  createdAt     DateTime            @default(now()) @map("created_at")
+
+  residential Residential @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  invitation  Invitation  @relation(fields: [invitationId, residentialId], references: [id, residentialId], onDelete: Restrict)
+
+  @@index([residentialId, invitationId, createdAt])
+  @@map("invitation_events")
+}
+
+// =============================================================================
+// CONTROL DE ACCESO
+// =============================================================================
+
+model AccessPoint {
+  id            String          @id @default(uuid()) @db.Uuid
+  residentialId String          @map("residential_id") @db.Uuid
+  code          String          @db.VarChar(40)
+  name          String          @db.VarChar(120)
+  description   String?         @db.VarChar(500)
+  type          AccessPointType @default(MAIN_GATE)
+  isActive      Boolean         @default(true) @map("is_active")
+  config        Json?
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  residential  Residential    @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  devices      AccessDevice[]
+  accessEvents AccessEvent[]
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, code])
+  @@index([residentialId, isActive])
+  @@map("access_points")
+}
+
+model AccessDevice {
+  id                String             @id @default(uuid()) @db.Uuid
+  residentialId     String             @map("residential_id") @db.Uuid
+  accessPointId     String             @map("access_point_id") @db.Uuid
+  name              String             @db.VarChar(120)
+  serialNumber      String?            @map("serial_number") @db.VarChar(100)
+  deviceType        AccessDeviceType   @default(QR_SCANNER) @map("device_type")
+  operationalStatus AccessDeviceStatus @default(OFFLINE) @map("operational_status")
+  isActive          Boolean            @default(true) @map("is_active")
+  lastSeenAt        DateTime?          @map("last_seen_at")
+  config            Json?
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+
+  residential  Residential   @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  accessPoint  AccessPoint   @relation(fields: [accessPointId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  accessEvents AccessEvent[]
+
+  @@unique([id, residentialId])
+  @@unique([residentialId, serialNumber])
+  @@index([residentialId, accessPointId])
+  @@index([residentialId, isActive])
+  @@map("access_devices")
+}
+
+model AccessEvent {
+  id                  String            @id @default(uuid()) @db.Uuid
+  residentialId       String            @map("residential_id") @db.Uuid
+  accessPointId       String            @map("access_point_id") @db.Uuid
+  accessDeviceId      String?           @map("access_device_id") @db.Uuid
+  invitationId        String?           @map("invitation_id") @db.Uuid
+  propertyId          String?           @map("property_id") @db.Uuid
+  visitorId           String?           @map("visitor_id") @db.Uuid
+  vehicleId           String?           @map("vehicle_id") @db.Uuid
+  guardUserId         String?           @map("guard_user_id") @db.Uuid
+  relatedEntryEventId String?           @map("related_entry_event_id") @db.Uuid
+  direction           AccessDirection
+  method              AccessMethod      @default(QR)
+  result              AccessEventResult @default(AUTHORIZED)
+  licensePlate        String?           @map("license_plate") @db.VarChar(20)
+  manualJustification String?           @map("manual_justification") @db.VarChar(500)
+  notes               String?           @db.VarChar(500)
+  metadata            Json?
+  occurredAt          DateTime          @default(now()) @map("occurred_at")
+  createdAt           DateTime          @default(now()) @map("created_at")
+
+  residential       Residential        @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  accessPoint       AccessPoint        @relation(fields: [accessPointId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  accessDevice      AccessDevice?      @relation(fields: [accessDeviceId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  invitation        Invitation?        @relation(fields: [invitationId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  property          Property?          @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  visitor           Visitor?           @relation(fields: [visitorId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  vehicle           Vehicle?           @relation(fields: [vehicleId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  guardMember       ResidentialMember? @relation("GuardAccessEvents", fields: [residentialId, guardUserId], references: [residentialId, userId], onDelete: Restrict)
+  relatedEntryEvent AccessEvent?       @relation("EntryExitPair", fields: [relatedEntryEventId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  exitEvent         AccessEvent?       @relation("EntryExitPair")
+  notifications     Notification[]
+
+  @@unique([id, residentialId])
+  @@unique([relatedEntryEventId, residentialId])
+  @@index([residentialId, occurredAt])
+  @@index([residentialId, direction, occurredAt])
+  @@index([residentialId, result, occurredAt])
+  @@index([residentialId, propertyId, occurredAt])
+  @@index([residentialId, visitorId, occurredAt])
+  @@index([residentialId, invitationId, occurredAt])
+  @@map("access_events")
+}
+
+// =============================================================================
+// NOTIFICACIONES PERSISTENTES (Multi-tenant y anti-duplicados)
+// =============================================================================
+
+model Notification {
+  id            String           @id @default(uuid()) @db.Uuid
+  residentialId String           @map("residential_id") @db.Uuid
+  userId        String           @map("user_id") @db.Uuid
+  propertyId    String?          @map("property_id") @db.Uuid
+  accessEventId String?          @map("access_event_id") @db.Uuid
+  type          NotificationType
+  title         String           @db.VarChar(160)
+  message       String           @db.VarChar(500)
+  isRead        Boolean          @default(false) @map("is_read")
+  readAt        DateTime?        @map("read_at")
+  metadata      Json?
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  residential Residential  @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  user        User         @relation("UserNotifications", fields: [userId], references: [id], onDelete: Restrict)
+  property    Property?    @relation(fields: [propertyId, residentialId], references: [id, residentialId], onDelete: Restrict)
+  accessEvent AccessEvent? @relation(fields: [accessEventId, residentialId], references: [id, residentialId], onDelete: Restrict)
+
+  @@unique([residentialId, userId, accessEventId, type])
+  @@index([userId, residentialId, isRead, createdAt])
+  @@index([residentialId, propertyId, createdAt])
+  @@map("notifications")
+}
+
+// =============================================================================
+// SUSCRIPCIONES WEB PUSH (PWA multi-dispositivo y multi-tenant)
+// =============================================================================
+
+model PushSubscription {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  residentialId String    @map("residential_id") @db.Uuid
+  endpoint      String    @unique @db.VarChar(1024)
+  p256dh        String    @db.VarChar(255)
+  auth          String    @db.VarChar(255)
+  userAgent     String?   @map("user_agent") @db.VarChar(255)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  lastUsedAt    DateTime? @map("last_used_at")
+  revokedAt     DateTime? @map("revoked_at")
+
+  user        User        @relation("UserPushSubscriptions", fields: [userId], references: [id], onDelete: Restrict)
+  residential Residential @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+
+  @@index([userId, residentialId, revokedAt])
+  @@index([residentialId, revokedAt])
+  @@map("push_subscriptions")
+}
+
+// =============================================================================
+// AUDITORÍA
+// =============================================================================
+
+model AuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  residentialId String?  @map("residential_id") @db.Uuid
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  action        String   @db.VarChar(100)
+  entityType    String   @map("entity_type") @db.VarChar(80)
+  entityId      String?  @map("entity_id") @db.VarChar(64)
+  metadata      Json?
+  ipAddress     String?  @map("ip_address") @db.VarChar(64)
+  userAgent     String?  @map("user_agent") @db.VarChar(512)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  residential Residential? @relation(fields: [residentialId], references: [id], onDelete: Restrict)
+  actorUser   User?        @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([residentialId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

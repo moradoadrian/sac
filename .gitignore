@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment variables (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+apps/api/.env
+apps/web/.env
+
+# Build outputs
+dist/
+build/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Prisma
+apps/api/prisma/*.db
+apps/api/prisma/*.db-journal
