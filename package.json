@@ -14,6 +14,8 @@
     "build": "pnpm --filter @sac/shared-types build && pnpm --filter @sac/api build && pnpm --filter @sac/web build",
     "build:types": "pnpm --filter @sac/shared-types build",
     "build:api": "pnpm --filter @sac/api build",
+    "build:api:prod": "pnpm --filter @sac/shared-types build && pnpm --filter @sac/api prisma:generate && pnpm --filter @sac/api build",
+    "start:api": "node apps/api/dist/main.js",
     "build:web": "pnpm --filter @sac/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @sac/api test && pnpm --filter @sac/web test",

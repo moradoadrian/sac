@@ -248,8 +248,10 @@ export class AuthController {
 
   private getCookieOptions() {
     const isProd = this.configService.get<string>('NODE_ENV') === 'production';
-    const secure = this.configService.get<boolean>('COOKIE_SECURE') ?? isProd;
     const sameSite = this.configService.get<'lax' | 'strict' | 'none'>('COOKIE_SAME_SITE', 'lax');
+    const configuredSecure = this.configService.get<boolean | undefined>('COOKIE_SECURE');
+    // SameSite=None exige Secure=true para cookies cross-domain (ej. Vercel <-> Railway)
+    const secure = sameSite === 'none' ? true : (configuredSecure ?? isProd);
     return { secure, sameSite };
   }
 

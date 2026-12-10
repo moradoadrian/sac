@@ -3,6 +3,33 @@ import { z } from 'zod';
 const optionalNonEmpty = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((val) => (typeof val === 'string' && val.trim() === '' ? undefined : val), schema.optional());
 
+export function parseAllowedOrigins(rawAppUrl: string | undefined): string[] {
+  const source = rawAppUrl?.trim() || 'http://localhost:5173';
+  return source
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter((origin) => origin.length > 0);
+}
+
+const commaSeparatedUrls = z
+  .string()
+  .default('http://localhost:5173')
+  .refine(
+    (value) => {
+      const origins = parseAllowedOrigins(value);
+      if (origins.length === 0) return false;
+      return origins.every((origin) => {
+        try {
+          const parsed = new URL(origin);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      });
+    },
+    { message: 'APP_URL must contain one or more comma-separated http(s) URLs' },
+  );
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -12,10 +39,13 @@ export const envSchema = z.object({
   JWT_REFRESH_SECRET: optionalNonEmpty(z.string().min(32)),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
-  APP_URL: z.string().url().default('http://localhost:5173'),
+  APP_URL: commaSeparatedUrls,
   COOKIE_SECURE: z
-    .preprocess((val) => (typeof val === 'string' && val.trim() === '' ? undefined : val), z.enum(['true', 'false']).optional())
-    .transform((v) => v === 'true'),
+    .preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.enum(['true', 'false']).optional(),
+    )
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   COOKIE_SAME_SITE: z.enum(['strict', 'lax', 'none']).default('lax'),
   VAPID_PUBLIC_KEY: optionalNonEmpty(z.string().min(20)),
   VAPID_PRIVATE_KEY: optionalNonEmpty(z.string().min(20)),

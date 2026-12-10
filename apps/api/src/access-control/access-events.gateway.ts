@@ -15,6 +15,7 @@ import {
   RealtimeNotificationsReadPayload,
 } from '@sac/shared-types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { parseAllowedOrigins } from '../config/env.schema';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { RequestUser } from '../common/interfaces/request-user.interface';
 import { SessionRevocationService } from '../common/policies/session-revocation.service';
@@ -62,8 +63,11 @@ export const REALTIME_EVENTS = {
  */
 @WebSocketGateway({
   namespace: '/realtime',
+  transports: ['websocket', 'polling'],
+  pingInterval: 25_000,
+  pingTimeout: 20_000,
   cors: {
-    origin: process.env.APP_URL?.split(',').map((o) => o.trim()) ?? ['http://localhost:5173'],
+    origin: parseAllowedOrigins(process.env.APP_URL),
     credentials: true,
   },
 })

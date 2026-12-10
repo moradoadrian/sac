@@ -215,3 +215,17 @@ pnpm test:api:e2e
 # Solo pruebas de frontend (Pinia store y utilidades)
 pnpm test:web
 ```
+
+---
+
+## Despliegue del Backend en Railway (Frontend en Vercel)
+
+La configuración oficial para Railway se encuentra en `railway.json` y `apps/api/Dockerfile`:
+
+- **Root Directory en Railway**: `/` *(raíz del monorepo `SAC/`, nunca `apps/api`, porque `@sac/api` depende de `@sac/shared-types` y del `pnpm-lock.yaml` raíz)*.
+- **Builder**: `DOCKERFILE` (`apps/api/Dockerfile`, Node 22 + `pnpm@10.6.5` + OpenSSL para Prisma 6).
+- **Comando de inicio**: `node apps/api/dist/main.js` (escucha en `0.0.0.0:${PORT}` con `trust proxy = 1`).
+- **Healthcheck**: `GET /api/v1/health`.
+- **WebSockets / Socket.IO (`/realtime`)**: habilitado con `transports: ['websocket', 'polling']`, `pingInterval: 25000`, `pingTimeout: 20000` y CORS sincronizado con `APP_URL`.
+- **Cookies cross-domain (Vercel ↔ Railway)**: configure `COOKIE_SECURE=true`, `COOKIE_SAME_SITE=none` y `APP_URL=https://<tu-frontend>.vercel.app`.
+- **Migraciones en Railway**: ejecute de forma controlada `pnpm --filter @sac/api prisma:deploy` únicamente contra la rama Neon correspondiente al entorno (o configúrelo como `Pre-deploy Command` en Railway). Nunca use `prisma db push` en entornos compartidos.
