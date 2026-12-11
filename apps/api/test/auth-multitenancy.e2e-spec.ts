@@ -117,6 +117,7 @@ describe('SAC Auth, RBAC (4 Roles) & Multi-Tenant Isolation E2E (Neon developmen
     const emailService = app.get(EmailService);
     emailSpy = jest.spyOn(emailService, 'sendPasswordResetEmail').mockImplementation(async (p) => {
       lastResetUrl = p.resetUrl;
+      return { provider: 'e2e-spy', messageId: 'e2e-msg-1', simulated: true };
     });
   });
 

@@ -20,15 +20,19 @@ export class SessionRevocationService {
     };
   }
 
-  notifySessionRevoked(sessionId: string): void {
-    for (const listener of this.listeners) {
-      void listener.onSessionRevoked(sessionId);
-    }
+  async notifySessionRevoked(sessionId: string): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.listeners).map((listener) =>
+        Promise.resolve(listener.onSessionRevoked(sessionId)),
+      ),
+    );
   }
 
-  notifyUserSessionsRevoked(userId: string): void {
-    for (const listener of this.listeners) {
-      void listener.onUserSessionsRevoked(userId);
-    }
+  async notifyUserSessionsRevoked(userId: string): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.listeners).map((listener) =>
+        Promise.resolve(listener.onUserSessionsRevoked(userId)),
+      ),
+    );
   }
 }

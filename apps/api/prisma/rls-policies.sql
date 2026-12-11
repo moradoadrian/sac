@@ -1,16 +1,19 @@
 -- =============================================================================
 -- SAC — PostgreSQL Row Level Security (RLS) Defense-in-Depth Policies
 -- =============================================================================
--- Uso con Prisma dentro de transacciones interactivas:
---   await tx.$executeRaw`SELECT set_config('app.current_residential_id', ${residentialId}, true)`;
---   await tx.$executeRaw`SELECT set_config('app.is_platform_admin', ${isPlatformAdmin ? 'true' : 'false'}, true)`;
+-- Este script refleja exactamente la migración versionada:
+--   prisma/migrations/20261211131000_enable_rls_and_runtime_role/migration.sql
 --
--- Nota importante:
--- 1. En PostgreSQL, los roles con BYPASSRLS (como el owner de la base de datos en Neon)
---    ignoran las políticas RLS salvo que se use un rol de aplicación sin BYPASSRLS o
---    FORCE ROW LEVEL SECURITY con un rol de runtime dedicado.
--- 2. Estas políticas están diseñadas como SEGUNDA CAPA de defensa junto con el
---    aislamiento obligatorio en la capa de aplicación y las FKs compuestas con residential_id.
+-- Uso en runtime (PrismaService.runWithTenantContext):
+--   1. SET LOCAL ROLE sac_app_runtime;            -- rol NOLOGIN NOBYPASSRLS
+--   2. SELECT set_config('app.current_residential_id', $1, true);
+--   3. SELECT set_config('app.is_platform_admin', $2, true);
+--
+-- Garantías con pooler Neon / PgBouncer:
+-- - `SET LOCAL ROLE` y `set_config(..., true)` tienen alcance estrictamente transaccional.
+-- - Al hacer COMMIT o ROLLBACK, PostgreSQL revierte rol y GUCs automáticamente:
+--   cero fuga de contexto entre conexiones reutilizadas del pool.
+-- - Excepciones de SUPERADMIN (`app.is_platform_admin = 'true'`) son explícitas y auditadas.
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION app_current_residential_id() RETURNS uuid AS $$
@@ -21,7 +24,39 @@ CREATE OR REPLACE FUNCTION app_is_platform_admin() RETURNS boolean AS $$
   SELECT COALESCE(NULLIF(current_setting('app.is_platform_admin', true), ''), 'false')::boolean;
 $$ LANGUAGE sql STABLE;
 
--- Habilitar RLS en todas las tablas tenant-scoped
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sac_app_runtime') THEN
+    CREATE ROLE sac_app_runtime NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+  ELSE
+    ALTER ROLE sac_app_runtime NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+  END IF;
+  EXECUTE format('GRANT sac_app_runtime TO %I', current_user);
+END $$;
+
+GRANT USAGE ON SCHEMA public TO sac_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sac_app_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO sac_app_runtime;
+GRANT EXECUTE ON FUNCTION app_current_residential_id() TO sac_app_runtime;
+GRANT EXECUTE ON FUNCTION app_is_platform_admin() TO sac_app_runtime;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = '_prisma_migrations'
+  ) THEN
+    REVOKE ALL ON TABLE "_prisma_migrations" FROM sac_app_runtime;
+  END IF;
+END $$;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO sac_app_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO sac_app_runtime;
+
+-- Habilitar RLS en todas las tablas tenant-scoped (17 tablas)
 ALTER TABLE residential_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE member_roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE properties ENABLE ROW LEVEL SECURITY;
@@ -67,6 +102,7 @@ BEGIN
     EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_%I ON %I;', tbl, tbl);
     EXECUTE format(
       'CREATE POLICY tenant_isolation_%I ON %I
+       FOR ALL
        USING (app_is_platform_admin() OR residential_id = app_current_residential_id())
        WITH CHECK (app_is_platform_admin() OR residential_id = app_current_residential_id());',
       tbl, tbl
@@ -76,6 +112,7 @@ END $$;
 
 DROP POLICY IF EXISTS tenant_isolation_audit_logs ON audit_logs;
 CREATE POLICY tenant_isolation_audit_logs ON audit_logs
+  FOR ALL
   USING (
     app_is_platform_admin()
     OR (residential_id IS NOT NULL AND residential_id = app_current_residential_id())

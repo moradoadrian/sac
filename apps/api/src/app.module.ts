@@ -1,11 +1,13 @@
 import { resolve } from 'node:path';
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { validateEnv } from './config/env.schema';
 import { PrismaModule } from './common/prisma/prisma.module';
 import { PoliciesModule } from './common/policies/policies.module';
+import { ApiMetricsService } from './common/observability/api-metrics.service';
+import { CorrelationIdMiddleware } from './common/observability/correlation-id.middleware';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
@@ -62,6 +64,8 @@ import { HealthController } from './health.controller';
   ],
   controllers: [HealthController],
   providers: [
+    ApiMetricsService,
+    CorrelationIdMiddleware,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: CsrfGuard },
@@ -69,4 +73,8 @@ import { HealthController } from './health.controller';
     { provide: APP_GUARD, useClass: PermissionsGuard },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(CorrelationIdMiddleware).forRoutes('*');
+  }
+}

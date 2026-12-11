@@ -6,7 +6,8 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Response } from 'express';
+import { CorrelatedRequest } from '../observability/correlation-id.middleware';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -15,7 +16,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const request = ctx.getRequest<CorrelatedRequest>();
+    const sanitizedPath = (request.originalUrl || request.url || '/').split('?')[0];
+    const correlationId = request.correlationId ?? null;
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Error interno del servidor';
@@ -35,8 +38,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       this.logger.error(
         JSON.stringify({
           event: 'unhandled_exception',
+          correlationId,
           method: request.method,
-          path: request.url,
+          path: sanitizedPath,
           errorName: exception.name,
           errorMessage: exception.message,
         }),
@@ -47,8 +51,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       statusCode: status,
       code,
       message,
+      correlationId,
       timestamp: new Date().toISOString(),
-      path: request.url,
+      path: sanitizedPath,
     });
   }
 }

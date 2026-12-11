@@ -272,6 +272,22 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Mantenimiento programado: elimina suscripciones revocadas/expiradas con antigüedad
+   * superior a `olderThanDays` días para evitar crecimiento innecesario de la tabla.
+   * Nunca toca suscripciones activas (`revokedAt IS NULL`).
+   */
+  async purgeRevokedSubscriptions(olderThanDays = 30): Promise<number> {
+    const safeDays = Math.max(1, Math.floor(olderThanDays));
+    const cutoff = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
+    const res = await this.prisma.pushSubscription.deleteMany({
+      where: {
+        revokedAt: { not: null, lt: cutoff },
+      },
+    });
+    return res.count;
+  }
+
+  /**
    * Despacha notificaciones Web Push para una notificación ya persistida (POST-COMMIT).
    * Garantías:
    * - Nunca propaga excepciones que afecten una entrada/salida autorizada.

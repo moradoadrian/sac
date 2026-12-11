@@ -50,6 +50,16 @@ export const envSchema = z.object({
   VAPID_PUBLIC_KEY: optionalNonEmpty(z.string().min(20)),
   VAPID_PRIVATE_KEY: optionalNonEmpty(z.string().min(20)),
   VAPID_SUBJECT: optionalNonEmpty(z.string().min(5)),
+  EMAIL_PROVIDER: z.enum(['console', 'resend']).default('console'),
+  EMAIL_FROM: optionalNonEmpty(z.string().min(5)),
+  RESEND_API_KEY: optionalNonEmpty(z.string().min(10)),
+  RLS_RUNTIME_ROLE: optionalNonEmpty(z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/)),
+  RLS_ENFORCE_ROLE: z
+    .preprocess(
+      (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+      z.enum(['true', 'false']).optional(),
+    )
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

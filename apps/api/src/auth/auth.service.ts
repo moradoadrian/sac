@@ -378,7 +378,7 @@ export class AuthService {
       where: { userId: actor.userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
-    this.sessionRevocation?.notifyUserSessionsRevoked(actor.userId);
+    await this.sessionRevocation?.notifyUserSessionsRevoked(actor.userId);
 
     await this.auditService.log({
       residentialId: actor.activeResidentialId,
@@ -502,11 +502,16 @@ export class AuthService {
         }),
       ]);
 
-      const appUrl = this.configService.get<string>('APP_URL', 'http://localhost:5173');
+      const primaryOrigin =
+        this.configService
+          .get<string>('APP_URL', 'http://localhost:5173')
+          .split(',')[0]
+          ?.trim()
+          .replace(/\/+$/, '') || 'http://localhost:5173';
       await this.emailService.sendPasswordResetEmail({
         to: user.email,
         recipientName: `${user.firstName} ${user.lastName}`,
-        resetUrl: `${appUrl}/reset-password?token=${rawToken}`,
+        resetUrl: `${primaryOrigin}/reset-password?token=${rawToken}`,
         expiresInMinutes: 30,
       });
 

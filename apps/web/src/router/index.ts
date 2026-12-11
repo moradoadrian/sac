@@ -1,7 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { PermissionCode } from '@sac/shared-types';
 import { useAuthStore } from '@/stores/auth.store';
-import AdminLayout from '@/layouts/AdminLayout.vue';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -21,7 +20,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    component: AdminLayout,
+    component: () => import('@/layouts/AdminLayout.vue'),
     meta: { requiresAuth: true },
     children: [
       {

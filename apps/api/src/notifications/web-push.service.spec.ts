@@ -87,6 +87,7 @@ describe('WebPushService (Unit)', () => {
         create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
+        deleteMany: jest.fn().mockResolvedValue({ count: 3 }),
       },
     };
 
@@ -213,5 +214,15 @@ describe('WebPushService (Unit)', () => {
 
     const failedOutcome = await service.dispatchNotification(sampleNotification);
     expect(failedOutcome).toEqual({ attempted: 1, delivered: 0, revoked: 0, failed: 1 });
+  });
+
+  it('purgeRevokedSubscriptions elimina únicamente suscripciones revocadas antiguas', async () => {
+    const purged = await service.purgeRevokedSubscriptions(30);
+    expect(purged).toBe(3);
+    expect(prisma.pushSubscription.deleteMany).toHaveBeenCalledWith({
+      where: {
+        revokedAt: { not: null, lt: expect.any(Date) },
+      },
+    });
   });
 });

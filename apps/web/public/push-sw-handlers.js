@@ -47,8 +47,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/sac-icon.svg',
-      badge: '/sac-icon.svg',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
       tag: payload.tag,
       renotify: false,
       data: {
