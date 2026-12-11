@@ -229,3 +229,17 @@ La configuración oficial para Railway se encuentra en `railway.json` y `apps/ap
 - **WebSockets / Socket.IO (`/realtime`)**: habilitado con `transports: ['websocket', 'polling']`, `pingInterval: 25000`, `pingTimeout: 20000` y CORS sincronizado con `APP_URL`.
 - **Cookies cross-domain (Vercel ↔ Railway)**: configure `COOKIE_SECURE=true`, `COOKIE_SAME_SITE=none` y `APP_URL=https://<tu-frontend>.vercel.app`.
 - **Migraciones en Railway**: ejecute de forma controlada `pnpm --filter @sac/api prisma:deploy` únicamente contra la rama Neon correspondiente al entorno (o configúrelo como `Pre-deploy Command` en Railway). Nunca use `prisma db push` en entornos compartidos.
+
+---
+
+## Despliegue del Frontend en Vercel (`apps/web`)
+
+La configuración para Vercel se encuentra en `apps/web/vercel.json`:
+
+- **Root Directory en Vercel**: `apps/web`
+- **Framework Preset**: `Vite`
+- **Install Command**: `pnpm install --frozen-lockfile --filter @sac/web...`
+- **Build Command**: `pnpm --filter @sac/shared-types build && pnpm --filter @sac/web build`
+- **Output Directory**: `dist` *(relativo a `apps/web`, equivalente a `apps/web/dist` en el repositorio)*
+- **Variable de entorno requerida**: `VITE_API_URL=https://<tu-backend>.up.railway.app/api/v1`
+- **SPA & PWA**: `apps/web/vercel.json` reescribe las rutas de Vue Router (`createWebHistory()`) hacia `/index.html` excluyendo `/assets/*`, `/sw.js`, `/registerSW.js`, `/push-sw-handlers.js`, `/workbox-*.js`, `/manifest.webmanifest`, `/favicon.svg` y `/sac-icon.svg`.
