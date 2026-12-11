@@ -59,18 +59,28 @@ export class AuditService {
   async log(entry: AuditEntryInput): Promise<void> {
     try {
       const metadata = this.sanitizeMetadata(entry.metadata);
-      await this.prisma.auditLog.create({
-        data: {
-          residentialId: entry.residentialId ?? null,
-          actorUserId: entry.actorUserId ?? null,
-          action: entry.action,
-          entityType: entry.entityType,
-          entityId: entry.entityId ?? null,
-          metadata: (metadata as Prisma.InputJsonValue) ?? Prisma.JsonNull,
-          ipAddress: entry.ipAddress ?? null,
-          userAgent: entry.userAgent ? entry.userAgent.slice(0, 512) : null,
+      const residentialId = entry.residentialId ?? null;
+      await this.prisma.runWithTenantContext(
+        {
+          residentialId,
+          isPlatformAdmin: residentialId === null,
+          actorUserId: entry.actorUserId ?? 'system',
+          reason: residentialId === null ? `audit_global_${entry.action}` : undefined,
         },
-      });
+        async (tx) =>
+          tx.auditLog.create({
+            data: {
+              residentialId,
+              actorUserId: entry.actorUserId ?? null,
+              action: entry.action,
+              entityType: entry.entityType,
+              entityId: entry.entityId ?? null,
+              metadata: (metadata as Prisma.InputJsonValue) ?? Prisma.JsonNull,
+              ipAddress: entry.ipAddress ?? null,
+              userAgent: entry.userAgent ? entry.userAgent.slice(0, 512) : null,
+            },
+          }),
+      );
     } catch (error) {
       this.logger.error(
         `Failed to persist audit log for ${entry.action}: ${error instanceof Error ? error.message : 'unknown error'}`,

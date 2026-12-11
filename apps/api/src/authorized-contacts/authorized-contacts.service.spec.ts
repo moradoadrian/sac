@@ -34,6 +34,13 @@ describe('AuthorizedContactsService', () => {
     activeRoles: [RoleCode.RESIDENT],
   };
 
+  const withRlsMock = <T extends Record<string, unknown>>(mock: T) => {
+    (mock as Record<string, unknown>).runWithTenantContext = jest.fn(
+      async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) => cb(mock),
+    );
+    return mock;
+  };
+
   it('rejects reversed validity dates before hitting DB', async () => {
     const service = new AuthorizedContactsService({} as never, { log: jest.fn() } as never, tenantPolicy);
     await expect(
@@ -52,9 +59,9 @@ describe('AuthorizedContactsService', () => {
   });
 
   it('blocks cross-tenant property contact creation (404)', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
+    });
     const service = new AuthorizedContactsService(
       prismaMock as never,
       { log: jest.fn() } as never,
@@ -75,10 +82,10 @@ describe('AuthorizedContactsService', () => {
   });
 
   it('blocks a RESIDENT from creating contacts on a property they do not belong to', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: { findFirst: jest.fn().mockResolvedValue({ id: PROP_A, residentialId: RES_A }) },
       propertyResident: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
+    });
     const service = new AuthorizedContactsService(
       prismaMock as never,
       { log: jest.fn() } as never,
@@ -99,12 +106,12 @@ describe('AuthorizedContactsService', () => {
   });
 
   it('prevents duplicate phone within the same property and residential', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: { findFirst: jest.fn().mockResolvedValue({ id: PROP_A, residentialId: RES_A }) },
       authorizedContact: {
         findUnique: jest.fn().mockResolvedValue({ id: 'existing-contact' }),
       },
-    };
+    });
     const service = new AuthorizedContactsService(
       prismaMock as never,
       { log: jest.fn() } as never,
@@ -142,12 +149,12 @@ describe('AuthorizedContactsService', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       authorizedContact: {
         findFirst: jest.fn().mockResolvedValue({ id: 'c-1', residentialId: RES_A, propertyId: PROP_A }),
         update,
       },
-    };
+    });
     const auditMock = { log: jest.fn() };
     const service = new AuthorizedContactsService(prismaMock as never, auditMock as never, tenantPolicy);
 

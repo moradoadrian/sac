@@ -31,36 +31,41 @@ export class VisitorsService {
       );
     }
 
-    if (phone) {
-      const duplicate = await this.prisma.visitor.findFirst({
-        where: {
-          residentialId,
-          fullName: { equals: fullName, mode: 'insensitive' },
-          phone,
-        },
-      });
-      if (duplicate) {
-        throw new ConflictException(
-          `Ya existe un visitante registrado con el nombre '${fullName}' y teléfono '${phone}' en este residencial`,
-        );
-      }
-    }
+    const visitor = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        if (phone) {
+          const duplicate = await tx.visitor.findFirst({
+            where: {
+              residentialId,
+              fullName: { equals: fullName, mode: 'insensitive' },
+              phone,
+            },
+          });
+          if (duplicate) {
+            throw new ConflictException(
+              `Ya existe un visitante registrado con el nombre '${fullName}' y teléfono '${phone}' en este residencial`,
+            );
+          }
+        }
 
-    const visitor = await this.prisma.visitor.create({
-      data: {
-        residentialId,
-        fullName,
-        phone,
-        email: dto.email?.trim().toLowerCase() || null,
-        documentType: dto.documentType?.trim() || null,
-        documentLast4: dto.documentLast4?.trim().slice(-4) || null,
-        notes: dto.notes?.trim() || null,
-        isActive: true,
+        return tx.visitor.create({
+          data: {
+            residentialId,
+            fullName,
+            phone,
+            email: dto.email?.trim().toLowerCase() || null,
+            documentType: dto.documentType?.trim() || null,
+            documentLast4: dto.documentLast4?.trim().slice(-4) || null,
+            notes: dto.notes?.trim() || null,
+            isActive: true,
+          },
+          include: {
+            _count: { select: { invitations: true } },
+          },
+        });
       },
-      include: {
-        _count: { select: { invitations: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -98,18 +103,22 @@ export class VisitorsService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.visitor.findMany({
-        where,
-        include: {
-          _count: { select: { invitations: true } },
-        },
-        orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.visitor.count({ where }),
-    ]);
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.visitor.findMany({
+            where,
+            include: {
+              _count: { select: { invitations: true } },
+            },
+            orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
+            skip,
+            take: limit,
+          }),
+          tx.visitor.count({ where }),
+        ]),
+    );
 
     return {
       items: items.map((v) => this.mapVisitor(v)),
@@ -127,23 +136,27 @@ export class VisitorsService {
       actor.activeRoles.includes(RoleCode.ADMIN) ||
       actor.activeRoles.includes(RoleCode.GUARD);
 
-    const visitor = await this.prisma.visitor.findFirst({
-      where: { id, residentialId },
-      include: {
-        _count: { select: { invitations: true } },
-        invitations: {
-          where: {
-            residentialId,
-            ...(!isAdminOrGuard ? { createdByUserId: actor.userId } : {}),
-          },
+    const visitor = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.visitor.findFirst({
+          where: { id, residentialId },
           include: {
-            property: { select: { id: true, identifier: true, type: true } },
+            _count: { select: { invitations: true } },
+            invitations: {
+              where: {
+                residentialId,
+                ...(!isAdminOrGuard ? { createdByUserId: actor.userId } : {}),
+              },
+              include: {
+                property: { select: { id: true, identifier: true, type: true } },
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 20,
+            },
           },
-          orderBy: { createdAt: 'desc' },
-          take: 20,
-        },
-      },
-    });
+        }),
+    );
 
     if (!visitor) {
       throw new NotFoundException('Visitante no encontrado en este residencial');
@@ -168,52 +181,57 @@ export class VisitorsService {
   async update(id: string, dto: UpdateVisitorDto, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.visitor.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Visitante no encontrado en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.visitor.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Visitante no encontrado en este residencial');
+        }
 
-    const nextName = dto.fullName !== undefined ? dto.fullName.trim() : existing.fullName;
-    const nextPhone =
-      dto.phone !== undefined ? dto.phone.trim() || null : existing.phone;
+        const nextName = dto.fullName !== undefined ? dto.fullName.trim() : existing.fullName;
+        const nextPhone =
+          dto.phone !== undefined ? dto.phone.trim() || null : existing.phone;
 
-    if (nextPhone) {
-      const duplicate = await this.prisma.visitor.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          fullName: { equals: nextName, mode: 'insensitive' },
-          phone: nextPhone,
-        },
-      });
-      if (duplicate) {
-        throw new ConflictException(
-          `Ya existe otro visitante registrado con el nombre '${nextName}' y teléfono '${nextPhone}'`,
-        );
-      }
-    }
+        if (nextPhone) {
+          const duplicate = await tx.visitor.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              fullName: { equals: nextName, mode: 'insensitive' },
+              phone: nextPhone,
+            },
+          });
+          if (duplicate) {
+            throw new ConflictException(
+              `Ya existe otro visitante registrado con el nombre '${nextName}' y teléfono '${nextPhone}'`,
+            );
+          }
+        }
 
-    const updated = await this.prisma.visitor.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        fullName: dto.fullName?.trim(),
-        phone: dto.phone !== undefined ? dto.phone.trim() || null : undefined,
-        email: dto.email !== undefined ? dto.email.trim().toLowerCase() || null : undefined,
-        documentType:
-          dto.documentType !== undefined ? dto.documentType.trim() || null : undefined,
-        documentLast4:
-          dto.documentLast4 !== undefined
-            ? dto.documentLast4.trim().slice(-4) || null
-            : undefined,
-        notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
-        isActive: dto.isActive,
+        return tx.visitor.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            fullName: dto.fullName?.trim(),
+            phone: dto.phone !== undefined ? dto.phone.trim() || null : undefined,
+            email: dto.email !== undefined ? dto.email.trim().toLowerCase() || null : undefined,
+            documentType:
+              dto.documentType !== undefined ? dto.documentType.trim() || null : undefined,
+            documentLast4:
+              dto.documentLast4 !== undefined
+                ? dto.documentLast4.trim().slice(-4) || null
+                : undefined,
+            notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
+            isActive: dto.isActive,
+          },
+          include: {
+            _count: { select: { invitations: true } },
+          },
+        });
       },
-      include: {
-        _count: { select: { invitations: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,

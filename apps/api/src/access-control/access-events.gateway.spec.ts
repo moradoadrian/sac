@@ -55,6 +55,9 @@ describe('AccessEventsGateway (Unit)', () => {
     prisma = {
       propertyResident: { findMany: jest.fn().mockResolvedValue([]) },
       refreshSession: { findFirst: jest.fn(), findMany: jest.fn() },
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+        cb(prisma),
+      ),
     };
     sessionRevocation = new SessionRevocationService();
     gateway = new AccessEventsGateway(jwtAuthGuard, prisma, sessionRevocation);

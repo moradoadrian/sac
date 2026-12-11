@@ -35,15 +35,22 @@ describe('VehiclesService', () => {
     activeRoles: [RoleCode.RESIDENT],
   };
 
+  const withRlsMock = <T extends Record<string, unknown>>(mock: T) => {
+    (mock as Record<string, unknown>).runWithTenantContext = jest.fn(
+      async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) => cb(mock),
+    );
+    return mock;
+  };
+
   it('normalizes license plates cleanly', () => {
     expect(normalizeLicensePlate('  gto - 123 - a ')).toBe('GTO-123-A');
     expect(normalizeLicensePlate('abc1234')).toBe('ABC1234');
   });
 
   it('blocks registering vehicles on a property outside the active residential (404)', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(
@@ -59,11 +66,11 @@ describe('VehiclesService', () => {
   });
 
   it('blocks registering vehicles on an inactive property (400)', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: PROP_A1, residentialId: RES_A, isActive: false }),
       },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(
@@ -79,14 +86,14 @@ describe('VehiclesService', () => {
   });
 
   it('prevents RESIDENT from spoofing another ownerUserId or registering in another property', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: PROP_A2, residentialId: RES_A, isActive: true }),
       },
       propertyResident: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(
@@ -112,14 +119,14 @@ describe('VehiclesService', () => {
   });
 
   it('blocks ADMIN from associating a vehicle to a user who is not an active resident of the property', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: PROP_A1, residentialId: RES_A, isActive: true }),
       },
       propertyResident: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(
@@ -135,7 +142,7 @@ describe('VehiclesService', () => {
   });
 
   it('prevents duplicate license plates inside the same residential (409)', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: PROP_A1, residentialId: RES_A, isActive: true }),
       },
@@ -145,7 +152,7 @@ describe('VehiclesService', () => {
       vehicle: {
         findFirst: jest.fn().mockResolvedValue({ id: 'existing-vehicle' }),
       },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(
@@ -162,7 +169,7 @@ describe('VehiclesService', () => {
   });
 
   it('prevents RESIDENT from updating a vehicle belonging to another property (403)', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       vehicle: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'veh-a2',
@@ -175,7 +182,7 @@ describe('VehiclesService', () => {
       propertyResident: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const service = new VehiclesService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
 
     await expect(service.update('veh-a2', { color: 'Rojo' }, residentA1)).rejects.toThrow(
@@ -210,7 +217,7 @@ describe('VehiclesService', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       vehicle: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'veh-1',
@@ -220,7 +227,7 @@ describe('VehiclesService', () => {
         }),
         update,
       },
-    };
+    });
     const auditMock = { log: jest.fn() };
     const service = new VehiclesService(prismaMock as never, auditMock as never, tenantPolicy);
 

@@ -69,67 +69,75 @@ export class ResidentialsService {
       initialAdminPasswordHash = await this.passwordService.hash(dto.initialAdmin.password);
     }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const residential = await tx.residential.create({
-        data: {
-          name: dto.name.trim(),
-          slug,
-          address: dto.address?.trim() || null,
-          city: dto.city?.trim() || null,
-          state: dto.state?.trim() || null,
-          country: dto.country?.trim() || 'MX',
-          postalCode: dto.postalCode?.trim() || null,
-          timezone: dto.timezone?.trim() || 'America/Mexico_City',
-          contactEmail: dto.contactEmail?.trim().toLowerCase() || null,
-          contactPhone: dto.contactPhone?.trim() || null,
-          isActive: true,
-        },
-        include: {
-          _count: { select: { properties: true, members: true } },
-        },
-      });
+    const result = await this.prisma.runWithTenantContext(
+      {
+        residentialId: null,
+        isPlatformAdmin: true,
+        actorUserId: actor.userId,
+        reason: 'residential_create_with_initial_admin',
+      },
+      async (tx) => {
+        const residential = await tx.residential.create({
+          data: {
+            name: dto.name.trim(),
+            slug,
+            address: dto.address?.trim() || null,
+            city: dto.city?.trim() || null,
+            state: dto.state?.trim() || null,
+            country: dto.country?.trim() || 'MX',
+            postalCode: dto.postalCode?.trim() || null,
+            timezone: dto.timezone?.trim() || 'America/Mexico_City',
+            contactEmail: dto.contactEmail?.trim().toLowerCase() || null,
+            contactPhone: dto.contactPhone?.trim() || null,
+            isActive: true,
+          },
+          include: {
+            _count: { select: { properties: true, members: true } },
+          },
+        });
 
-      if (dto.initialAdmin && adminRole) {
-        const adminEmail = dto.initialAdmin.email.trim().toLowerCase();
-        let adminUser = await tx.user.findUnique({ where: { email: adminEmail } });
+        if (dto.initialAdmin && adminRole) {
+          const adminEmail = dto.initialAdmin.email.trim().toLowerCase();
+          let adminUser = await tx.user.findUnique({ where: { email: adminEmail } });
 
-        if (!adminUser) {
-          if (!initialAdminPasswordHash) {
-            throw new BadRequestException(
-              'Debe proporcionar una contraseña para crear el usuario administrador inicial',
-            );
+          if (!adminUser) {
+            if (!initialAdminPasswordHash) {
+              throw new BadRequestException(
+                'Debe proporcionar una contraseña para crear el usuario administrador inicial',
+              );
+            }
+            adminUser = await tx.user.create({
+              data: {
+                email: adminEmail,
+                passwordHash: initialAdminPasswordHash,
+                firstName: dto.initialAdmin.firstName.trim(),
+                lastName: dto.initialAdmin.lastName.trim(),
+                phone: dto.initialAdmin.phone?.trim() || null,
+                isActive: true,
+              },
+            });
           }
-          adminUser = await tx.user.create({
+
+          const membership = await tx.residentialMember.create({
             data: {
-              email: adminEmail,
-              passwordHash: initialAdminPasswordHash,
-              firstName: dto.initialAdmin.firstName.trim(),
-              lastName: dto.initialAdmin.lastName.trim(),
-              phone: dto.initialAdmin.phone?.trim() || null,
-              isActive: true,
+              residentialId: residential.id,
+              userId: adminUser.id,
+              status: MembershipStatus.ACTIVE,
+            },
+          });
+
+          await tx.memberRole.create({
+            data: {
+              residentialId: residential.id,
+              memberId: membership.id,
+              roleId: adminRole.id,
             },
           });
         }
 
-        const membership = await tx.residentialMember.create({
-          data: {
-            residentialId: residential.id,
-            userId: adminUser.id,
-            status: MembershipStatus.ACTIVE,
-          },
-        });
-
-        await tx.memberRole.create({
-          data: {
-            residentialId: residential.id,
-            memberId: membership.id,
-            roleId: adminRole.id,
-          },
-        });
-      }
-
-      return residential;
-    });
+        return residential;
+      },
+    );
 
     await this.auditService.log({
       residentialId: result.id,

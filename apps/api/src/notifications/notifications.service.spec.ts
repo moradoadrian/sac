@@ -75,6 +75,9 @@ describe('NotificationsService (Unit)', () => {
       $transaction: jest.fn(async (arg: any) =>
         typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
       ),
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+        cb(prisma),
+      ),
     };
     service = new NotificationsService(prisma, new TenantPolicyService(), gateway);
   });

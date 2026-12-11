@@ -265,21 +265,25 @@ export class AccessEventsGateway
       rooms.push(this.guardRoom(residentialId));
     }
 
-    // Salas de viviendas propias resueltas exclusivamente desde PostgreSQL
+    // Salas de viviendas propias resueltas exclusivamente desde PostgreSQL con RLS activo
     const now = new Date();
-    const residentLinks = await this.prisma.propertyResident.findMany({
-      where: {
-        residentialId,
-        userId: user.userId,
-        isActive: true,
-        property: { isActive: true },
-        AND: [
-          { OR: [{ validFrom: null }, { validFrom: { lte: now } }] },
-          { OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
-        ],
-      },
-      select: { propertyId: true },
-    });
+    const residentLinks = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: user.userId },
+      async (tx) =>
+        tx.propertyResident.findMany({
+          where: {
+            residentialId,
+            userId: user.userId,
+            isActive: true,
+            property: { isActive: true },
+            AND: [
+              { OR: [{ validFrom: null }, { validFrom: { lte: now } }] },
+              { OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
+            ],
+          },
+          select: { propertyId: true },
+        }),
+    );
 
     for (const link of residentLinks) {
       rooms.push(this.propertyRoom(residentialId, link.propertyId));

@@ -29,7 +29,7 @@ describe('PrismaService — runWithTenantContext (RLS runtime)', () => {
 
     expect(result).toBe('ok');
     expect(txMock.$executeRawUnsafe).toHaveBeenCalledWith('SET LOCAL ROLE "sac_app_runtime"');
-    expect(txMock.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
   it('rechaza residentialId con formato distinto a UUID', async () => {
@@ -65,6 +65,6 @@ describe('PrismaService — runWithTenantContext (RLS runtime)', () => {
 
     expect(result).toBe('admin-ok');
     expect(txMock.$executeRawUnsafe).toHaveBeenCalledWith('SET LOCAL ROLE "sac_app_runtime"');
-    expect(txMock.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
   });
 });

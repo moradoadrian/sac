@@ -101,22 +101,26 @@ export class AccessInfrastructureService {
       ];
     }
 
-    const points = await this.prisma.accessPoint.findMany({
-      where,
-      include: {
-        _count: {
-          select: {
-            devices: true,
-            accessEvents: true,
+    const points = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.accessPoint.findMany({
+          where,
+          include: {
+            _count: {
+              select: {
+                devices: true,
+                accessEvents: true,
+              },
+            },
+            devices: {
+              where: { isActive: true },
+              select: { id: true },
+            },
           },
-        },
-        devices: {
-          where: { isActive: true },
-          select: { id: true },
-        },
-      },
-      orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
-    });
+          orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
+        }),
+    );
 
     return points.map((p) => ({
       ...this.mapAccessPoint(p),
@@ -129,29 +133,33 @@ export class AccessInfrastructureService {
   async findOneAccessPoint(id: string, actor: RequestUser): Promise<AccessPointDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const point = await this.prisma.accessPoint.findFirst({
-      where: { id, residentialId },
-      include: {
-        _count: {
-          select: {
-            devices: true,
-            accessEvents: true,
+    const point = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.accessPoint.findFirst({
+          where: { id, residentialId },
+          include: {
+            _count: {
+              select: {
+                devices: true,
+                accessEvents: true,
+              },
+            },
+            devices: {
+              orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
+              select: {
+                id: true,
+                name: true,
+                serialNumber: true,
+                deviceType: true,
+                operationalStatus: true,
+                isActive: true,
+                lastSeenAt: true,
+              },
+            },
           },
-        },
-        devices: {
-          orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
-          select: {
-            id: true,
-            name: true,
-            serialNumber: true,
-            deviceType: true,
-            operationalStatus: true,
-            isActive: true,
-            lastSeenAt: true,
-          },
-        },
-      },
-    });
+        }),
+    );
 
     if (!point) {
       throw new NotFoundException('Punto de acceso no encontrado en este residencial');
@@ -176,19 +184,24 @@ export class AccessInfrastructureService {
 
   async listDevicesByAccessPoint(id: string, actor: RequestUser): Promise<AccessDeviceDto[]> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const point = await this.prisma.accessPoint.findFirst({
-      where: { id, residentialId },
-      select: { id: true },
-    });
-    if (!point) {
-      throw new NotFoundException('Punto de acceso no encontrado en este residencial');
-    }
+    const devices = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const point = await tx.accessPoint.findFirst({
+          where: { id, residentialId },
+          select: { id: true },
+        });
+        if (!point) {
+          throw new NotFoundException('Punto de acceso no encontrado en este residencial');
+        }
 
-    const devices = await this.prisma.accessDevice.findMany({
-      where: { residentialId, accessPointId: id },
-      include: this.deviceInclude,
-      orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
-    });
+        return tx.accessDevice.findMany({
+          where: { residentialId, accessPointId: id },
+          include: this.deviceInclude,
+          orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
+        });
+      },
+    );
 
     return devices.map((d) => this.mapAccessDevice(d));
   }
@@ -199,42 +212,47 @@ export class AccessInfrastructureService {
     const code = dto.code?.trim().toUpperCase() || generateAccessPointCode(name);
     const safeConfig = sanitizeAdminConfig(dto.config);
 
-    const [dupName, dupCode] = await Promise.all([
-      this.prisma.accessPoint.findFirst({
-        where: { residentialId, name: { equals: name, mode: 'insensitive' } },
-        select: { id: true },
-      }),
-      this.prisma.accessPoint.findFirst({
-        where: { residentialId, code: { equals: code, mode: 'insensitive' } },
-        select: { id: true },
-      }),
-    ]);
+    const created = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const [dupName, dupCode] = await Promise.all([
+          tx.accessPoint.findFirst({
+            where: { residentialId, name: { equals: name, mode: 'insensitive' } },
+            select: { id: true },
+          }),
+          tx.accessPoint.findFirst({
+            where: { residentialId, code: { equals: code, mode: 'insensitive' } },
+            select: { id: true },
+          }),
+        ]);
 
-    if (dupName) {
-      throw new ConflictException(
-        `Ya existe un punto de acceso con el nombre '${name}' en este residencial`,
-      );
-    }
-    if (dupCode) {
-      throw new ConflictException(
-        `Ya existe un punto de acceso con el código '${code}' en este residencial`,
-      );
-    }
+        if (dupName) {
+          throw new ConflictException(
+            `Ya existe un punto de acceso con el nombre '${name}' en este residencial`,
+          );
+        }
+        if (dupCode) {
+          throw new ConflictException(
+            `Ya existe un punto de acceso con el código '${code}' en este residencial`,
+          );
+        }
 
-    const created = await this.prisma.accessPoint.create({
-      data: {
-        residentialId,
-        code,
-        name,
-        description: dto.description?.trim() || null,
-        type: dto.type,
-        isActive: true,
-        ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+        return tx.accessPoint.create({
+          data: {
+            residentialId,
+            code,
+            name,
+            description: dto.description?.trim() || null,
+            type: dto.type,
+            isActive: true,
+            ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+          },
+          include: {
+            _count: { select: { devices: true, accessEvents: true } },
+          },
+        });
       },
-      include: {
-        _count: { select: { devices: true, accessEvents: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -259,63 +277,68 @@ export class AccessInfrastructureService {
     actor: RequestUser,
   ): Promise<AccessPointDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessPoint.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Punto de acceso no encontrado en este residencial');
-    }
-
     const nextName = dto.name?.trim();
     const nextCode = dto.code?.trim().toUpperCase();
     const safeConfig = sanitizeAdminConfig(dto.config);
 
-    if (nextName && nextName.toLowerCase() !== existing.name.toLowerCase()) {
-      const dupName = await this.prisma.accessPoint.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          name: { equals: nextName, mode: 'insensitive' },
-        },
-        select: { id: true },
-      });
-      if (dupName) {
-        throw new ConflictException(
-          `Ya existe otro punto de acceso con el nombre '${nextName}' en este residencial`,
-        );
-      }
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.accessPoint.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Punto de acceso no encontrado en este residencial');
+        }
 
-    if (nextCode && nextCode.toLowerCase() !== existing.code.toLowerCase()) {
-      const dupCode = await this.prisma.accessPoint.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          code: { equals: nextCode, mode: 'insensitive' },
-        },
-        select: { id: true },
-      });
-      if (dupCode) {
-        throw new ConflictException(
-          `Ya existe otro punto de acceso con el código '${nextCode}' en este residencial`,
-        );
-      }
-    }
+        if (nextName && nextName.toLowerCase() !== existing.name.toLowerCase()) {
+          const dupName = await tx.accessPoint.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              name: { equals: nextName, mode: 'insensitive' },
+            },
+            select: { id: true },
+          });
+          if (dupName) {
+            throw new ConflictException(
+              `Ya existe otro punto de acceso con el nombre '${nextName}' en este residencial`,
+            );
+          }
+        }
 
-    const updated = await this.prisma.accessPoint.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        ...(nextName !== undefined ? { name: nextName } : {}),
-        ...(nextCode !== undefined ? { code: nextCode } : {}),
-        ...(dto.type !== undefined ? { type: dto.type } : {}),
-        ...(dto.description !== undefined ? { description: dto.description || null } : {}),
-        ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+        if (nextCode && nextCode.toLowerCase() !== existing.code.toLowerCase()) {
+          const dupCode = await tx.accessPoint.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              code: { equals: nextCode, mode: 'insensitive' },
+            },
+            select: { id: true },
+          });
+          if (dupCode) {
+            throw new ConflictException(
+              `Ya existe otro punto de acceso con el código '${nextCode}' en este residencial`,
+            );
+          }
+        }
+
+        return tx.accessPoint.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            ...(nextName !== undefined ? { name: nextName } : {}),
+            ...(nextCode !== undefined ? { code: nextCode } : {}),
+            ...(dto.type !== undefined ? { type: dto.type } : {}),
+            ...(dto.description !== undefined ? { description: dto.description || null } : {}),
+            ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+          },
+          include: {
+            _count: { select: { devices: true, accessEvents: true } },
+            devices: { where: { isActive: true }, select: { id: true } },
+          },
+        });
       },
-      include: {
-        _count: { select: { devices: true, accessEvents: true } },
-        devices: { where: { isActive: true }, select: { id: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -344,21 +367,26 @@ export class AccessInfrastructureService {
     actor: RequestUser,
   ): Promise<AccessPointDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessPoint.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Punto de acceso no encontrado en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.accessPoint.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Punto de acceso no encontrado en este residencial');
+        }
 
-    const updated = await this.prisma.accessPoint.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: { isActive: dto.isActive },
-      include: {
-        _count: { select: { devices: true, accessEvents: true } },
-        devices: { where: { isActive: true }, select: { id: true } },
+        return tx.accessPoint.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { isActive: dto.isActive },
+          include: {
+            _count: { select: { devices: true, accessEvents: true } },
+            devices: { where: { isActive: true }, select: { id: true } },
+          },
+        });
       },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -387,12 +415,16 @@ export class AccessInfrastructureService {
    */
   async removeAccessPoint(id: string, actor: RequestUser): Promise<AccessPointDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessPoint.findFirst({
-      where: { id, residentialId },
-      include: {
-        _count: { select: { devices: true, accessEvents: true } },
-      },
-    });
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.accessPoint.findFirst({
+          where: { id, residentialId },
+          include: {
+            _count: { select: { devices: true, accessEvents: true } },
+          },
+        }),
+    );
     if (!existing) {
       throw new NotFoundException('Punto de acceso no encontrado en este residencial');
     }
@@ -437,16 +469,20 @@ export class AccessInfrastructureService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.accessDevice.findMany({
-        where,
-        include: this.deviceInclude,
-        orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.accessDevice.count({ where }),
-    ]);
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.accessDevice.findMany({
+            where,
+            include: this.deviceInclude,
+            orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
+            skip,
+            take: limit,
+          }),
+          tx.accessDevice.count({ where }),
+        ]),
+    );
 
     return {
       items: items.map((d) => this.mapAccessDevice(d)),
@@ -459,10 +495,14 @@ export class AccessInfrastructureService {
 
   async findOneAccessDevice(id: string, actor: RequestUser): Promise<AccessDeviceDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const device = await this.prisma.accessDevice.findFirst({
-      where: { id, residentialId },
-      include: this.deviceInclude,
-    });
+    const device = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.accessDevice.findFirst({
+          where: { id, residentialId },
+          include: this.deviceInclude,
+        }),
+    );
     if (!device) {
       throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
     }
@@ -478,56 +518,61 @@ export class AccessInfrastructureService {
     const serialNumber = dto.serialNumber?.trim().toUpperCase() || null;
     const safeConfig = sanitizeAdminConfig(dto.config);
 
-    // Validar que el punto de acceso exista y esté activo en este residencial
-    const point = await this.prisma.accessPoint.findFirst({
-      where: { id: dto.accessPointId, residentialId },
-    });
-    if (!point) {
-      throw new NotFoundException(
-        'El punto de acceso seleccionado no pertenece a este residencial',
-      );
-    }
-    if (!point.isActive) {
-      throw new BadRequestException(
-        'No se puede registrar un dispositivo en un punto de acceso inactivo',
-      );
-    }
+    const created = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        // Validar que el punto de acceso exista y esté activo en este residencial
+        const point = await tx.accessPoint.findFirst({
+          where: { id: dto.accessPointId, residentialId },
+        });
+        if (!point) {
+          throw new NotFoundException(
+            'El punto de acceso seleccionado no pertenece a este residencial',
+          );
+        }
+        if (!point.isActive) {
+          throw new BadRequestException(
+            'No se puede registrar un dispositivo en un punto de acceso inactivo',
+          );
+        }
 
-    const dupName = await this.prisma.accessDevice.findFirst({
-      where: { residentialId, name: { equals: name, mode: 'insensitive' } },
-      select: { id: true },
-    });
-    if (dupName) {
-      throw new ConflictException(
-        `Ya existe un dispositivo con el nombre '${name}' en este residencial`,
-      );
-    }
+        const dupName = await tx.accessDevice.findFirst({
+          where: { residentialId, name: { equals: name, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (dupName) {
+          throw new ConflictException(
+            `Ya existe un dispositivo con el nombre '${name}' en este residencial`,
+          );
+        }
 
-    if (serialNumber) {
-      const dupSerial = await this.prisma.accessDevice.findFirst({
-        where: { residentialId, serialNumber: { equals: serialNumber, mode: 'insensitive' } },
-        select: { id: true },
-      });
-      if (dupSerial) {
-        throw new ConflictException(
-          `Ya existe un dispositivo registrado con el identificador '${serialNumber}' en este residencial`,
-        );
-      }
-    }
+        if (serialNumber) {
+          const dupSerial = await tx.accessDevice.findFirst({
+            where: { residentialId, serialNumber: { equals: serialNumber, mode: 'insensitive' } },
+            select: { id: true },
+          });
+          if (dupSerial) {
+            throw new ConflictException(
+              `Ya existe un dispositivo registrado con el identificador '${serialNumber}' en este residencial`,
+            );
+          }
+        }
 
-    const created = await this.prisma.accessDevice.create({
-      data: {
-        residentialId,
-        accessPointId: dto.accessPointId,
-        name,
-        serialNumber,
-        deviceType: dto.deviceType,
-        operationalStatus: dto.operationalStatus ?? AccessDeviceStatus.OFFLINE,
-        isActive: true,
-        ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+        return tx.accessDevice.create({
+          data: {
+            residentialId,
+            accessPointId: dto.accessPointId,
+            name,
+            serialNumber,
+            deviceType: dto.deviceType,
+            operationalStatus: dto.operationalStatus ?? AccessDeviceStatus.OFFLINE,
+            isActive: true,
+            ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+          },
+          include: this.deviceInclude,
+        });
       },
-      include: this.deviceInclude,
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -552,13 +597,6 @@ export class AccessInfrastructureService {
     actor: RequestUser,
   ): Promise<AccessDeviceDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessDevice.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
-    }
-
     const nextName = dto.name?.trim();
     const nextSerial =
       dto.serialNumber !== undefined
@@ -567,41 +605,6 @@ export class AccessInfrastructureService {
           : null
         : undefined;
     const safeConfig = sanitizeAdminConfig(dto.config);
-
-    if (nextName && nextName.toLowerCase() !== existing.name.toLowerCase()) {
-      const dupName = await this.prisma.accessDevice.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          name: { equals: nextName, mode: 'insensitive' },
-        },
-        select: { id: true },
-      });
-      if (dupName) {
-        throw new ConflictException(
-          `Ya existe otro dispositivo con el nombre '${nextName}' en este residencial`,
-        );
-      }
-    }
-
-    if (
-      nextSerial &&
-      (!existing.serialNumber || nextSerial.toLowerCase() !== existing.serialNumber.toLowerCase())
-    ) {
-      const dupSerial = await this.prisma.accessDevice.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          serialNumber: { equals: nextSerial, mode: 'insensitive' },
-        },
-        select: { id: true },
-      });
-      if (dupSerial) {
-        throw new ConflictException(
-          `Ya existe otro dispositivo con el identificador '${nextSerial}' en este residencial`,
-        );
-      }
-    }
 
     let nextLastSeenAt: Date | null | undefined;
     if (dto.lastSeenAt !== undefined) {
@@ -616,18 +619,65 @@ export class AccessInfrastructureService {
       }
     }
 
-    const updated = await this.prisma.accessDevice.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        ...(nextName !== undefined ? { name: nextName } : {}),
-        ...(nextSerial !== undefined ? { serialNumber: nextSerial } : {}),
-        ...(dto.deviceType !== undefined ? { deviceType: dto.deviceType } : {}),
-        ...(dto.operationalStatus !== undefined ? { operationalStatus: dto.operationalStatus } : {}),
-        ...(nextLastSeenAt !== undefined ? { lastSeenAt: nextLastSeenAt } : {}),
-        ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.accessDevice.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
+        }
+
+        if (nextName && nextName.toLowerCase() !== existing.name.toLowerCase()) {
+          const dupName = await tx.accessDevice.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              name: { equals: nextName, mode: 'insensitive' },
+            },
+            select: { id: true },
+          });
+          if (dupName) {
+            throw new ConflictException(
+              `Ya existe otro dispositivo con el nombre '${nextName}' en este residencial`,
+            );
+          }
+        }
+
+        if (
+          nextSerial &&
+          (!existing.serialNumber || nextSerial.toLowerCase() !== existing.serialNumber.toLowerCase())
+        ) {
+          const dupSerial = await tx.accessDevice.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              serialNumber: { equals: nextSerial, mode: 'insensitive' },
+            },
+            select: { id: true },
+          });
+          if (dupSerial) {
+            throw new ConflictException(
+              `Ya existe otro dispositivo con el identificador '${nextSerial}' en este residencial`,
+            );
+          }
+        }
+
+        return tx.accessDevice.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            ...(nextName !== undefined ? { name: nextName } : {}),
+            ...(nextSerial !== undefined ? { serialNumber: nextSerial } : {}),
+            ...(dto.deviceType !== undefined ? { deviceType: dto.deviceType } : {}),
+            ...(dto.operationalStatus !== undefined ? { operationalStatus: dto.operationalStatus } : {}),
+            ...(nextLastSeenAt !== undefined ? { lastSeenAt: nextLastSeenAt } : {}),
+            ...(safeConfig !== undefined ? { config: safeConfig } : {}),
+          },
+          include: this.deviceInclude,
+        });
       },
-      include: this.deviceInclude,
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -651,40 +701,44 @@ export class AccessInfrastructureService {
     actor: RequestUser,
   ): Promise<AccessDeviceDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessDevice.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
-    }
+    const { previousAccessPointId, updated } = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.accessDevice.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
+        }
 
-    const targetPoint = await this.prisma.accessPoint.findFirst({
-      where: { id: dto.accessPointId, residentialId },
-    });
-    if (!targetPoint) {
-      throw new NotFoundException(
-        'El punto de acceso destino no pertenece a este residencial',
-      );
-    }
-    if (!targetPoint.isActive) {
-      throw new BadRequestException(
-        'No se puede reasignar un dispositivo hacia un punto de acceso inactivo',
-      );
-    }
+        const targetPoint = await tx.accessPoint.findFirst({
+          where: { id: dto.accessPointId, residentialId },
+        });
+        if (!targetPoint) {
+          throw new NotFoundException(
+            'El punto de acceso destino no pertenece a este residencial',
+          );
+        }
+        if (!targetPoint.isActive) {
+          throw new BadRequestException(
+            'No se puede reasignar un dispositivo hacia un punto de acceso inactivo',
+          );
+        }
 
-    if (existing.accessPointId === dto.accessPointId) {
-      throw new BadRequestException(
-        'El dispositivo ya se encuentra asignado a este punto de acceso',
-      );
-    }
+        if (existing.accessPointId === dto.accessPointId) {
+          throw new BadRequestException(
+            'El dispositivo ya se encuentra asignado a este punto de acceso',
+          );
+        }
 
-    const previousAccessPointId = existing.accessPointId;
-
-    const updated = await this.prisma.accessDevice.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: { accessPointId: dto.accessPointId },
-      include: this.deviceInclude,
-    });
+        const saved = await tx.accessDevice.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { accessPointId: dto.accessPointId },
+          include: this.deviceInclude,
+        });
+        return { previousAccessPointId: existing.accessPointId, updated: saved };
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -708,34 +762,39 @@ export class AccessInfrastructureService {
     actor: RequestUser,
   ): Promise<AccessDeviceDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessDevice.findFirst({
-      where: { id, residentialId },
-      include: { accessPoint: { select: { isActive: true } } },
-    });
-    if (!existing) {
-      throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.accessDevice.findFirst({
+          where: { id, residentialId },
+          include: { accessPoint: { select: { isActive: true } } },
+        });
+        if (!existing) {
+          throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
+        }
 
-    if (dto.isActive && !existing.accessPoint.isActive) {
-      throw new BadRequestException(
-        'No se puede reactivar el dispositivo mientras su punto de acceso asociado permanezca inactivo',
-      );
-    }
+        if (dto.isActive && !existing.accessPoint.isActive) {
+          throw new BadRequestException(
+            'No se puede reactivar el dispositivo mientras su punto de acceso asociado permanezca inactivo',
+          );
+        }
 
-    const nextOperationalStatus = dto.isActive
-      ? existing.operationalStatus === AccessDeviceStatus.INACTIVE
-        ? AccessDeviceStatus.OFFLINE
-        : existing.operationalStatus
-      : AccessDeviceStatus.INACTIVE;
+        const nextOperationalStatus = dto.isActive
+          ? existing.operationalStatus === AccessDeviceStatus.INACTIVE
+            ? AccessDeviceStatus.OFFLINE
+            : existing.operationalStatus
+          : AccessDeviceStatus.INACTIVE;
 
-    const updated = await this.prisma.accessDevice.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        isActive: dto.isActive,
-        operationalStatus: nextOperationalStatus,
+        return tx.accessDevice.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            isActive: dto.isActive,
+            operationalStatus: nextOperationalStatus,
+          },
+          include: this.deviceInclude,
+        });
       },
-      include: this.deviceInclude,
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -755,10 +814,14 @@ export class AccessInfrastructureService {
 
   async removeAccessDevice(id: string, actor: RequestUser): Promise<AccessDeviceDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.accessDevice.findFirst({
-      where: { id, residentialId },
-      include: { _count: { select: { accessEvents: true } } },
-    });
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.accessDevice.findFirst({
+          where: { id, residentialId },
+          include: { _count: { select: { accessEvents: true } } },
+        }),
+    );
     if (!existing) {
       throw new NotFoundException('Dispositivo de acceso no encontrado en este residencial');
     }

@@ -170,6 +170,9 @@ describe('AccessControlService (Unit)', () => {
         }
         return Promise.all(arg);
       }),
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+        cb(prisma),
+      ),
     };
 
     service = new AccessControlService(

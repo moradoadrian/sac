@@ -90,48 +90,59 @@ export class DashboardService {
       registeredEntries,
       registeredExits,
       recentLogs,
-    ] = await Promise.all([
-      isPlatformScope ? this.prisma.residential.count({ where: { isActive: true } }) : Promise.resolve(undefined),
-      this.prisma.property.count({ where: { ...tenantFilter, isActive: true } }),
-      this.prisma.propertyResident.count({ where: { ...tenantFilter, isActive: true } }),
-      this.prisma.invitation.count({
-        where: {
-          ...tenantFilter,
-          status: InvitationStatus.ACTIVE,
-          validUntil: { gte: now },
-        },
-      }),
-      this.prisma.accessEvent.count({
-        where: {
-          ...tenantFilter,
-          direction: AccessDirection.ENTRY,
-          result: AccessEventResult.AUTHORIZED,
-          occurredAt: { gte: startOfToday },
-        },
-      }),
-      this.prisma.accessEvent.count({
-        where: {
-          ...tenantFilter,
-          direction: AccessDirection.ENTRY,
-          result: AccessEventResult.AUTHORIZED,
-        },
-      }),
-      this.prisma.accessEvent.count({
-        where: {
-          ...tenantFilter,
-          direction: AccessDirection.EXIT,
-          result: AccessEventResult.AUTHORIZED,
-        },
-      }),
-      this.prisma.auditLog.findMany({
-        where: isPlatformScope ? {} : { residentialId: residentialId! },
-        include: {
-          actorUser: { select: { firstName: true, lastName: true, email: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      }),
-    ]);
+    ] = await this.prisma.runWithTenantContext(
+      {
+        residentialId: isPlatformScope ? null : residentialId!,
+        isPlatformAdmin: isPlatformScope,
+        actorUserId: actor.userId,
+        reason: isPlatformScope ? 'dashboard_platform_summary' : undefined,
+      },
+      async (tx) =>
+        Promise.all([
+          isPlatformScope
+            ? tx.residential.count({ where: { isActive: true } })
+            : Promise.resolve(undefined),
+          tx.property.count({ where: { ...tenantFilter, isActive: true } }),
+          tx.propertyResident.count({ where: { ...tenantFilter, isActive: true } }),
+          tx.invitation.count({
+            where: {
+              ...tenantFilter,
+              status: InvitationStatus.ACTIVE,
+              validUntil: { gte: now },
+            },
+          }),
+          tx.accessEvent.count({
+            where: {
+              ...tenantFilter,
+              direction: AccessDirection.ENTRY,
+              result: AccessEventResult.AUTHORIZED,
+              occurredAt: { gte: startOfToday },
+            },
+          }),
+          tx.accessEvent.count({
+            where: {
+              ...tenantFilter,
+              direction: AccessDirection.ENTRY,
+              result: AccessEventResult.AUTHORIZED,
+            },
+          }),
+          tx.accessEvent.count({
+            where: {
+              ...tenantFilter,
+              direction: AccessDirection.EXIT,
+              result: AccessEventResult.AUTHORIZED,
+            },
+          }),
+          tx.auditLog.findMany({
+            where: isPlatformScope ? {} : { residentialId: residentialId! },
+            include: {
+              actorUser: { select: { firstName: true, lastName: true, email: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+          }),
+        ]),
+    );
 
     return {
       scope: isPlatformScope ? 'platform' : 'residential',

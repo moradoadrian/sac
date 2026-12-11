@@ -154,7 +154,7 @@ describe('QrTokenService & InvitationsService', () => {
   });
 
   it('blocks RESIDENT from creating invitations on another property or without canCreateInvitations', async () => {
-    const prismaMock = {
+    const prismaMock: any = {
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: PROP_A, residentialId: RES_A, isActive: true }),
       },
@@ -170,6 +170,9 @@ describe('QrTokenService & InvitationsService', () => {
           }),
       },
     };
+    prismaMock.runWithTenantContext = jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    );
     const service = new InvitationsService(
       prismaMock as never,
       qrTokenService,
@@ -192,7 +195,7 @@ describe('QrTokenService & InvitationsService', () => {
   });
 
   it('never exposes tokenHash in getQrMetadata response', async () => {
-    const prismaMock = {
+    const prismaMock: any = {
       invitation: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'inv-1',
@@ -210,6 +213,9 @@ describe('QrTokenService & InvitationsService', () => {
         }),
       },
     };
+    prismaMock.runWithTenantContext = jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    );
     const service = new InvitationsService(
       prismaMock as never,
       qrTokenService,

@@ -29,83 +29,88 @@ export class VehiclesService {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
     const isAdmin = this.isAdmin(actor);
 
-    // 1. Verificar que la vivienda pertenece al residencial activo
-    const property = await this.prisma.property.findFirst({
-      where: { id: dto.propertyId, residentialId },
-    });
-    if (!property) {
-      throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
-    }
-    if (!property.isActive) {
-      throw new BadRequestException('No se pueden registrar vehículos en una vivienda inactiva');
-    }
-
-    // 2. Resolver y validar propietario (residente) según rol del actor
-    let ownerUserId = dto.ownerUserId;
-    if (!isAdmin) {
-      if (ownerUserId && ownerUserId !== actor.userId) {
-        throw new ForbiddenException(
-          'Un residente solo puede registrar vehículos a su propio nombre',
-        );
-      }
-      ownerUserId = actor.userId;
-
-      const actorResidentLink = await this.prisma.propertyResident.findFirst({
-        where: { residentialId, propertyId: dto.propertyId, userId: actor.userId, isActive: true },
-      });
-      if (!actorResidentLink) {
-        throw new ForbiddenException(
-          'Solo puede registrar vehículos en viviendas donde usted es residente activo',
-        );
-      }
-    } else {
-      if (!ownerUserId) {
-        throw new BadRequestException('Debe especificar el residente propietario (ownerUserId)');
-      }
-
-      const ownerResidentLink = await this.prisma.propertyResident.findFirst({
-        where: { residentialId, propertyId: dto.propertyId, userId: ownerUserId, isActive: true },
-      });
-      if (!ownerResidentLink) {
-        throw new BadRequestException(
-          'El usuario indicado debe ser residente activo de la vivienda seleccionada',
-        );
-      }
-    }
-
     // 3. Normalizar placa y validar unicidad dentro del residencial
     const normalizedPlate = normalizeLicensePlate(dto.licensePlate);
     if (normalizedPlate.length < 4 || normalizedPlate.length > 20) {
       throw new BadRequestException('La placa normalizada debe tener entre 4 y 20 caracteres');
     }
 
-    const duplicate = await this.prisma.vehicle.findFirst({
-      where: {
-        residentialId,
-        licensePlate: { equals: normalizedPlate, mode: 'insensitive' },
-      },
-    });
-    if (duplicate) {
-      throw new ConflictException(
-        `Ya existe un vehículo registrado con la placa '${normalizedPlate}' en este residencial`,
-      );
-    }
+    const created = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        // 1. Verificar que la vivienda pertenece al residencial activo
+        const property = await tx.property.findFirst({
+          where: { id: dto.propertyId, residentialId },
+        });
+        if (!property) {
+          throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
+        }
+        if (!property.isActive) {
+          throw new BadRequestException('No se pueden registrar vehículos en una vivienda inactiva');
+        }
 
-    const created = await this.prisma.vehicle.create({
-      data: {
-        residentialId,
-        propertyId: dto.propertyId,
-        ownerUserId,
-        licensePlate: normalizedPlate,
-        vehicleType: dto.vehicleType ?? VehicleType.CAR,
-        brand: dto.brand?.trim() || null,
-        model: dto.model?.trim() || null,
-        color: dto.color?.trim() || null,
-        year: dto.year ?? null,
-        isActive: true,
+        // 2. Resolver y validar propietario (residente) según rol del actor
+        let ownerUserId = dto.ownerUserId;
+        if (!isAdmin) {
+          if (ownerUserId && ownerUserId !== actor.userId) {
+            throw new ForbiddenException(
+              'Un residente solo puede registrar vehículos a su propio nombre',
+            );
+          }
+          ownerUserId = actor.userId;
+
+          const actorResidentLink = await tx.propertyResident.findFirst({
+            where: { residentialId, propertyId: dto.propertyId, userId: actor.userId, isActive: true },
+          });
+          if (!actorResidentLink) {
+            throw new ForbiddenException(
+              'Solo puede registrar vehículos en viviendas donde usted es residente activo',
+            );
+          }
+        } else {
+          if (!ownerUserId) {
+            throw new BadRequestException('Debe especificar el residente propietario (ownerUserId)');
+          }
+
+          const ownerResidentLink = await tx.propertyResident.findFirst({
+            where: { residentialId, propertyId: dto.propertyId, userId: ownerUserId, isActive: true },
+          });
+          if (!ownerResidentLink) {
+            throw new BadRequestException(
+              'El usuario indicado debe ser residente activo de la vivienda seleccionada',
+            );
+          }
+        }
+
+        const duplicate = await tx.vehicle.findFirst({
+          where: {
+            residentialId,
+            licensePlate: { equals: normalizedPlate, mode: 'insensitive' },
+          },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            `Ya existe un vehículo registrado con la placa '${normalizedPlate}' en este residencial`,
+          );
+        }
+
+        return tx.vehicle.create({
+          data: {
+            residentialId,
+            propertyId: dto.propertyId,
+            ownerUserId,
+            licensePlate: normalizedPlate,
+            vehicleType: dto.vehicleType ?? VehicleType.CAR,
+            brand: dto.brand?.trim() || null,
+            model: dto.model?.trim() || null,
+            color: dto.color?.trim() || null,
+            year: dto.year ?? null,
+            isActive: true,
+          },
+          include: this.vehicleInclude,
+        });
       },
-      include: this.vehicleInclude,
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -133,26 +138,6 @@ export class VehiclesService {
     const where: Prisma.VehicleWhereInput = { residentialId };
     const isAdminOrGuard = this.isAdmin(actor) || actor.activeRoles.includes(RoleCode.GUARD);
 
-    if (!isAdminOrGuard) {
-      const ownProperties = await this.prisma.propertyResident.findMany({
-        where: { residentialId, userId: actor.userId, isActive: true },
-        select: { propertyId: true },
-      });
-      where.propertyId = { in: ownProperties.map((p) => p.propertyId) };
-    }
-
-    if (query.propertyId) {
-      if (!isAdminOrGuard) {
-        const allowed = Array.isArray((where.propertyId as { in?: string[] })?.in)
-          ? (where.propertyId as { in: string[] }).in
-          : [];
-        if (!allowed.includes(query.propertyId)) {
-          throw new ForbiddenException('No tiene acceso a los vehículos de esta vivienda');
-        }
-      }
-      where.propertyId = query.propertyId;
-    }
-
     if (query.vehicleType) {
       where.vehicleType = query.vehicleType;
     }
@@ -173,16 +158,41 @@ export class VehiclesService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.vehicle.findMany({
-        where,
-        include: this.vehicleInclude,
-        orderBy: [{ isActive: 'desc' }, { licensePlate: 'asc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.vehicle.count({ where }),
-    ]);
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        if (!isAdminOrGuard) {
+          const ownProperties = await tx.propertyResident.findMany({
+            where: { residentialId, userId: actor.userId, isActive: true },
+            select: { propertyId: true },
+          });
+          where.propertyId = { in: ownProperties.map((p) => p.propertyId) };
+        }
+
+        if (query.propertyId) {
+          if (!isAdminOrGuard) {
+            const allowed = Array.isArray((where.propertyId as { in?: string[] })?.in)
+              ? (where.propertyId as { in: string[] }).in
+              : [];
+            if (!allowed.includes(query.propertyId)) {
+              throw new ForbiddenException('No tiene acceso a los vehículos de esta vivienda');
+            }
+          }
+          where.propertyId = query.propertyId;
+        }
+
+        return Promise.all([
+          tx.vehicle.findMany({
+            where,
+            include: this.vehicleInclude,
+            orderBy: [{ isActive: 'desc' }, { licensePlate: 'asc' }],
+            skip,
+            take: limit,
+          }),
+          tx.vehicle.count({ where }),
+        ]);
+      },
+    );
 
     return {
       items: items.map((v) => this.mapVehicle(v)),
@@ -196,28 +206,33 @@ export class VehiclesService {
   async findByProperty(propertyId: string, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const property = await this.prisma.property.findFirst({
-      where: { id: propertyId, residentialId },
-    });
-    if (!property) {
-      throw new NotFoundException('Vivienda no encontrada en este residencial');
-    }
+    const items = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const property = await tx.property.findFirst({
+          where: { id: propertyId, residentialId },
+        });
+        if (!property) {
+          throw new NotFoundException('Vivienda no encontrada en este residencial');
+        }
 
-    const isAdminOrGuard = this.isAdmin(actor) || actor.activeRoles.includes(RoleCode.GUARD);
-    if (!isAdminOrGuard) {
-      const residentLink = await this.prisma.propertyResident.findFirst({
-        where: { residentialId, propertyId, userId: actor.userId, isActive: true },
-      });
-      if (!residentLink) {
-        throw new ForbiddenException('No pertenece a la vivienda solicitada');
-      }
-    }
+        const isAdminOrGuard = this.isAdmin(actor) || actor.activeRoles.includes(RoleCode.GUARD);
+        if (!isAdminOrGuard) {
+          const residentLink = await tx.propertyResident.findFirst({
+            where: { residentialId, propertyId, userId: actor.userId, isActive: true },
+          });
+          if (!residentLink) {
+            throw new ForbiddenException('No pertenece a la vivienda solicitada');
+          }
+        }
 
-    const items = await this.prisma.vehicle.findMany({
-      where: { residentialId, propertyId },
-      include: this.vehicleInclude,
-      orderBy: [{ isActive: 'desc' }, { licensePlate: 'asc' }],
-    });
+        return tx.vehicle.findMany({
+          where: { residentialId, propertyId },
+          include: this.vehicleInclude,
+          orderBy: [{ isActive: 'desc' }, { licensePlate: 'asc' }],
+        });
+      },
+    );
 
     return items.map((v) => this.mapVehicle(v));
   }
@@ -225,18 +240,24 @@ export class VehiclesService {
   async findOne(id: string, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const vehicle = await this.prisma.vehicle.findFirst({
-      where: { id, residentialId },
-      include: this.vehicleInclude,
-    });
-    if (!vehicle) {
-      throw new NotFoundException('Vehículo no encontrado en este residencial');
-    }
+    const vehicle = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.vehicle.findFirst({
+          where: { id, residentialId },
+          include: this.vehicleInclude,
+        });
+        if (!found) {
+          throw new NotFoundException('Vehículo no encontrado en este residencial');
+        }
 
-    const isAdminOrGuard = this.isAdmin(actor) || actor.activeRoles.includes(RoleCode.GUARD);
-    if (!isAdminOrGuard) {
-      await this.assertResidentOwnsProperty(actor, residentialId, vehicle.propertyId);
-    }
+        const isAdminOrGuard = this.isAdmin(actor) || actor.activeRoles.includes(RoleCode.GUARD);
+        if (!isAdminOrGuard) {
+          await this.assertResidentOwnsProperty(actor, residentialId, found.propertyId, tx);
+        }
+        return found;
+      },
+    );
 
     return this.mapVehicle(vehicle);
   }
@@ -245,87 +266,92 @@ export class VehiclesService {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
     const isAdmin = this.isAdmin(actor);
 
-    const existing = await this.prisma.vehicle.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Vehículo no encontrado en este residencial');
-    }
-
-    if (!isAdmin) {
-      await this.assertResidentOwnsProperty(actor, residentialId, existing.propertyId);
-      if (dto.ownerUserId && dto.ownerUserId !== existing.ownerUserId) {
-        throw new ForbiddenException('No está autorizado para reasignar el propietario del vehículo');
-      }
-    }
-
-    const targetPropertyId = dto.propertyId ?? existing.propertyId;
-    const targetOwnerUserId = dto.ownerUserId ?? existing.ownerUserId;
-
-    if (dto.propertyId && dto.propertyId !== existing.propertyId) {
-      const targetProperty = await this.prisma.property.findFirst({
-        where: { id: dto.propertyId, residentialId },
-      });
-      if (!targetProperty) {
-        throw new NotFoundException('La vivienda destino no pertenece a este residencial');
-      }
-      if (!isAdmin) {
-        await this.assertResidentOwnsProperty(actor, residentialId, dto.propertyId);
-      }
-    }
-
-    if (
-      targetPropertyId &&
-      (dto.propertyId !== undefined || dto.ownerUserId !== undefined)
-    ) {
-      const residentLink = await this.prisma.propertyResident.findFirst({
-        where: {
-          residentialId,
-          propertyId: targetPropertyId,
-          userId: targetOwnerUserId,
-          isActive: true,
-        },
-      });
-      if (!residentLink) {
-        throw new BadRequestException(
-          'El residente propietario debe estar activo en la vivienda asignada',
-        );
-      }
-    }
-
-    let nextPlate: string | undefined;
-    if (dto.licensePlate !== undefined) {
-      nextPlate = normalizeLicensePlate(dto.licensePlate);
-      if (nextPlate !== existing.licensePlate) {
-        const duplicate = await this.prisma.vehicle.findFirst({
-          where: {
-            residentialId,
-            id: { not: id },
-            licensePlate: { equals: nextPlate, mode: 'insensitive' },
-          },
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.vehicle.findFirst({
+          where: { id, residentialId },
         });
-        if (duplicate) {
-          throw new ConflictException(
-            `Ya existe otro vehículo registrado con la placa '${nextPlate}' en este residencial`,
-          );
+        if (!existing) {
+          throw new NotFoundException('Vehículo no encontrado en este residencial');
         }
-      }
-    }
 
-    const updated = await this.prisma.vehicle.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        propertyId: dto.propertyId,
-        ownerUserId: isAdmin ? dto.ownerUserId : undefined,
-        licensePlate: nextPlate,
-        vehicleType: dto.vehicleType,
-        brand: dto.brand !== undefined ? dto.brand.trim() || null : undefined,
-        model: dto.model !== undefined ? dto.model.trim() || null : undefined,
-        color: dto.color !== undefined ? dto.color.trim() || null : undefined,
-        year: dto.year,
+        if (!isAdmin) {
+          await this.assertResidentOwnsProperty(actor, residentialId, existing.propertyId, tx);
+          if (dto.ownerUserId && dto.ownerUserId !== existing.ownerUserId) {
+            throw new ForbiddenException('No está autorizado para reasignar el propietario del vehículo');
+          }
+        }
+
+        const targetPropertyId = dto.propertyId ?? existing.propertyId;
+        const targetOwnerUserId = dto.ownerUserId ?? existing.ownerUserId;
+
+        if (dto.propertyId && dto.propertyId !== existing.propertyId) {
+          const targetProperty = await tx.property.findFirst({
+            where: { id: dto.propertyId, residentialId },
+          });
+          if (!targetProperty) {
+            throw new NotFoundException('La vivienda destino no pertenece a este residencial');
+          }
+          if (!isAdmin) {
+            await this.assertResidentOwnsProperty(actor, residentialId, dto.propertyId, tx);
+          }
+        }
+
+        if (
+          targetPropertyId &&
+          (dto.propertyId !== undefined || dto.ownerUserId !== undefined)
+        ) {
+          const residentLink = await tx.propertyResident.findFirst({
+            where: {
+              residentialId,
+              propertyId: targetPropertyId,
+              userId: targetOwnerUserId,
+              isActive: true,
+            },
+          });
+          if (!residentLink) {
+            throw new BadRequestException(
+              'El residente propietario debe estar activo en la vivienda asignada',
+            );
+          }
+        }
+
+        let nextPlate: string | undefined;
+        if (dto.licensePlate !== undefined) {
+          nextPlate = normalizeLicensePlate(dto.licensePlate);
+          if (nextPlate !== existing.licensePlate) {
+            const duplicate = await tx.vehicle.findFirst({
+              where: {
+                residentialId,
+                id: { not: id },
+                licensePlate: { equals: nextPlate, mode: 'insensitive' },
+              },
+            });
+            if (duplicate) {
+              throw new ConflictException(
+                `Ya existe otro vehículo registrado con la placa '${nextPlate}' en este residencial`,
+              );
+            }
+          }
+        }
+
+        return tx.vehicle.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            propertyId: dto.propertyId,
+            ownerUserId: isAdmin ? dto.ownerUserId : undefined,
+            licensePlate: nextPlate,
+            vehicleType: dto.vehicleType,
+            brand: dto.brand !== undefined ? dto.brand.trim() || null : undefined,
+            model: dto.model !== undefined ? dto.model.trim() || null : undefined,
+            color: dto.color !== undefined ? dto.color.trim() || null : undefined,
+            year: dto.year,
+          },
+          include: this.vehicleInclude,
+        });
       },
-      include: this.vehicleInclude,
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -342,22 +368,28 @@ export class VehiclesService {
   async toggleStatus(id: string, isActive: boolean, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.vehicle.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Vehículo no encontrado en este residencial');
-    }
+    const { existing, updated } = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.vehicle.findFirst({
+          where: { id, residentialId },
+        });
+        if (!found) {
+          throw new NotFoundException('Vehículo no encontrado en este residencial');
+        }
 
-    if (!this.isAdmin(actor)) {
-      await this.assertResidentOwnsProperty(actor, residentialId, existing.propertyId);
-    }
+        if (!this.isAdmin(actor)) {
+          await this.assertResidentOwnsProperty(actor, residentialId, found.propertyId, tx);
+        }
 
-    const updated = await this.prisma.vehicle.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: { isActive },
-      include: this.vehicleInclude,
-    });
+        const saved = await tx.vehicle.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { isActive },
+          include: this.vehicleInclude,
+        });
+        return { existing: found, updated: saved };
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -387,11 +419,12 @@ export class VehiclesService {
     actor: RequestUser,
     residentialId: string,
     propertyId: string | null,
+    tx: Prisma.TransactionClient,
   ): Promise<void> {
     if (!propertyId) {
       throw new ForbiddenException('No tiene permisos sobre este vehículo');
     }
-    const link = await this.prisma.propertyResident.findFirst({
+    const link = await tx.propertyResident.findFirst({
       where: { residentialId, propertyId, userId: actor.userId, isActive: true },
     });
     if (!link) {

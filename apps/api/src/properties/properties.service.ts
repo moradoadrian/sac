@@ -27,38 +27,43 @@ export class PropertiesService {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
     const identifier = dto.identifier.trim();
 
-    const duplicate = await this.prisma.property.findFirst({
-      where: {
-        residentialId,
-        identifier: { equals: identifier, mode: 'insensitive' },
-      },
-    });
-    if (duplicate) {
-      throw new ConflictException(
-        `Ya existe una vivienda registrada con el identificador '${identifier}' en este residencial`,
-      );
-    }
-
-    const property = await this.prisma.property.create({
-      data: {
-        residentialId,
-        identifier,
-        type: dto.type,
-        street: dto.street?.trim() || null,
-        building: dto.building?.trim() || null,
-        floor: dto.floor?.trim() || null,
-        notes: dto.notes?.trim() || null,
-        isActive: true,
-      },
-      include: {
-        _count: {
-          select: {
-            propertyResidents: { where: { isActive: true } },
-            authorizedContacts: { where: { isActive: true } },
+    const property = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const duplicate = await tx.property.findFirst({
+          where: {
+            residentialId,
+            identifier: { equals: identifier, mode: 'insensitive' },
           },
-        },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            `Ya existe una vivienda registrada con el identificador '${identifier}' en este residencial`,
+          );
+        }
+
+        return tx.property.create({
+          data: {
+            residentialId,
+            identifier,
+            type: dto.type,
+            street: dto.street?.trim() || null,
+            building: dto.building?.trim() || null,
+            floor: dto.floor?.trim() || null,
+            notes: dto.notes?.trim() || null,
+            isActive: true,
+          },
+          include: {
+            _count: {
+              select: {
+                propertyResidents: { where: { isActive: true } },
+                authorizedContacts: { where: { isActive: true } },
+              },
+            },
+          },
+        });
       },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -111,23 +116,27 @@ export class PropertiesService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.property.findMany({
-        where,
-        include: {
-          _count: {
-            select: {
-              propertyResidents: { where: { isActive: true } },
-              authorizedContacts: { where: { isActive: true } },
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.property.findMany({
+            where,
+            include: {
+              _count: {
+                select: {
+                  propertyResidents: { where: { isActive: true } },
+                  authorizedContacts: { where: { isActive: true } },
+                },
+              },
             },
-          },
-        },
-        orderBy: [{ identifier: 'asc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.property.count({ where }),
-    ]);
+            orderBy: [{ identifier: 'asc' }],
+            skip,
+            take: limit,
+          }),
+          tx.property.count({ where }),
+        ]),
+    );
 
     return {
       items: items.map((p) => this.mapProperty(p)),
@@ -146,51 +155,55 @@ export class PropertiesService {
       actor.activeRoles.includes(RoleCode.ADMIN) ||
       actor.activeRoles.includes(RoleCode.GUARD);
 
-    const property = await this.prisma.property.findFirst({
-      where: {
-        id,
-        residentialId,
-        ...(!isAdminOrGuard
-          ? {
-              propertyResidents: {
-                some: { residentialId, userId: actor.userId, isActive: true },
-              },
-            }
-          : {}),
-      },
-      include: {
-        _count: {
-          select: {
-            propertyResidents: { where: { isActive: true } },
-            authorizedContacts: { where: { isActive: true } },
+    const property = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.property.findFirst({
+          where: {
+            id,
+            residentialId,
+            ...(!isAdminOrGuard
+              ? {
+                  propertyResidents: {
+                    some: { residentialId, userId: actor.userId, isActive: true },
+                  },
+                }
+              : {}),
           },
-        },
-        propertyResidents: {
-          where: { residentialId, isActive: true },
           include: {
-            member: {
+            _count: {
+              select: {
+                propertyResidents: { where: { isActive: true } },
+                authorizedContacts: { where: { isActive: true } },
+              },
+            },
+            propertyResidents: {
+              where: { residentialId, isActive: true },
               include: {
-                user: {
-                  select: {
-                    id: true,
-                    email: true,
-                    firstName: true,
-                    lastName: true,
-                    phone: true,
-                    isActive: true,
+                member: {
+                  include: {
+                    user: {
+                      select: {
+                        id: true,
+                        email: true,
+                        firstName: true,
+                        lastName: true,
+                        phone: true,
+                        isActive: true,
+                      },
+                    },
                   },
                 },
               },
+              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+            },
+            authorizedContacts: {
+              where: { residentialId, isActive: true },
+              orderBy: { fullName: 'asc' },
             },
           },
-          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-        },
-        authorizedContacts: {
-          where: { residentialId, isActive: true },
-          orderBy: { fullName: 'asc' },
-        },
-      },
-    });
+        }),
+    );
 
     if (!property) {
       throw new NotFoundException('Vivienda no encontrada en este residencial');
@@ -230,47 +243,52 @@ export class PropertiesService {
   async update(id: string, dto: UpdatePropertyDto, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.property.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Vivienda no encontrada en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.property.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Vivienda no encontrada en este residencial');
+        }
 
-    if (dto.identifier && dto.identifier.trim().toLowerCase() !== existing.identifier.toLowerCase()) {
-      const duplicate = await this.prisma.property.findFirst({
-        where: {
-          residentialId,
-          id: { not: id },
-          identifier: { equals: dto.identifier.trim(), mode: 'insensitive' },
-        },
-      });
-      if (duplicate) {
-        throw new ConflictException(
-          `Ya existe otra vivienda con el identificador '${dto.identifier.trim()}'`,
-        );
-      }
-    }
+        if (dto.identifier && dto.identifier.trim().toLowerCase() !== existing.identifier.toLowerCase()) {
+          const duplicate = await tx.property.findFirst({
+            where: {
+              residentialId,
+              id: { not: id },
+              identifier: { equals: dto.identifier.trim(), mode: 'insensitive' },
+            },
+          });
+          if (duplicate) {
+            throw new ConflictException(
+              `Ya existe otra vivienda con el identificador '${dto.identifier.trim()}'`,
+            );
+          }
+        }
 
-    const updated = await this.prisma.property.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        identifier: dto.identifier?.trim(),
-        type: dto.type,
-        street: dto.street !== undefined ? dto.street.trim() || null : undefined,
-        building: dto.building !== undefined ? dto.building.trim() || null : undefined,
-        floor: dto.floor !== undefined ? dto.floor.trim() || null : undefined,
-        notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
-      },
-      include: {
-        _count: {
-          select: {
-            propertyResidents: { where: { isActive: true } },
-            authorizedContacts: { where: { isActive: true } },
+        return tx.property.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            identifier: dto.identifier?.trim(),
+            type: dto.type,
+            street: dto.street !== undefined ? dto.street.trim() || null : undefined,
+            building: dto.building !== undefined ? dto.building.trim() || null : undefined,
+            floor: dto.floor !== undefined ? dto.floor.trim() || null : undefined,
+            notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
           },
-        },
+          include: {
+            _count: {
+              select: {
+                propertyResidents: { where: { isActive: true } },
+                authorizedContacts: { where: { isActive: true } },
+              },
+            },
+          },
+        });
       },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -287,25 +305,30 @@ export class PropertiesService {
   async toggleStatus(id: string, isActive: boolean, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.property.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Vivienda no encontrada en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.property.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Vivienda no encontrada en este residencial');
+        }
 
-    const updated = await this.prisma.property.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: { isActive },
-      include: {
-        _count: {
-          select: {
-            propertyResidents: { where: { isActive: true } },
-            authorizedContacts: { where: { isActive: true } },
+        return tx.property.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { isActive },
+          include: {
+            _count: {
+              select: {
+                propertyResidents: { where: { isActive: true } },
+                authorizedContacts: { where: { isActive: true } },
+              },
+            },
           },
-        },
+        });
       },
-    });
+    );
 
     await this.auditService.log({
       residentialId,

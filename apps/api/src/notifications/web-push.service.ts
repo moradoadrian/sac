@@ -10,6 +10,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
 import webpush from 'web-push';
 import {
   MembershipStatus,
@@ -124,45 +125,76 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     fallbackUserAgent?: string,
   ): Promise<PushSubscriptionDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    await this.assertActiveMembershipIfRequired(residentialId, actor);
 
     const endpoint = dto.endpoint.trim();
     const p256dh = dto.keys.p256dh.trim();
     const auth = dto.keys.auth.trim();
     const userAgent = (dto.userAgent?.trim() || fallbackUserAgent?.trim() || null)?.slice(0, 255) ?? null;
 
-    const existing = await this.prisma.pushSubscription.findUnique({
-      where: { endpoint },
-    });
+    let record: {
+      id: string;
+      userId: string;
+      residentialId: string;
+      endpoint: string;
+      userAgent: string | null;
+      lastUsedAt: Date | null;
+      revokedAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+    };
+    let reactivated = false;
 
-    if (existing && existing.userId !== actor.userId && existing.revokedAt === null) {
-      throw new ConflictException(
-        'Este endpoint de notificación Push ya pertenece a otra cuenta activa',
+    try {
+      const outcome = await this.prisma.runWithTenantContext(
+        { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+        async (tx) => {
+          await this.assertActiveMembershipIfRequired(residentialId, actor, tx);
+
+          const existing = await tx.pushSubscription.findUnique({
+            where: { endpoint },
+          });
+
+          if (existing && existing.userId !== actor.userId && existing.revokedAt === null) {
+            throw new ConflictException(
+              'Este endpoint de notificación Push ya pertenece a otra cuenta activa',
+            );
+          }
+
+          const saved = existing
+            ? await tx.pushSubscription.update({
+                where: { id: existing.id },
+                data: {
+                  userId: actor.userId,
+                  residentialId,
+                  p256dh,
+                  auth,
+                  userAgent,
+                  revokedAt: null,
+                },
+              })
+            : await tx.pushSubscription.create({
+                data: {
+                  userId: actor.userId,
+                  residentialId,
+                  endpoint,
+                  p256dh,
+                  auth,
+                  userAgent,
+                },
+              });
+          return { saved, reactivated: Boolean(existing) };
+        },
       );
+      record = outcome.saved;
+      reactivated = outcome.reactivated;
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException(
+          'Este endpoint de notificación Push ya pertenece a otra cuenta activa',
+        );
+      }
+      throw err;
     }
-
-    const record = existing
-      ? await this.prisma.pushSubscription.update({
-          where: { id: existing.id },
-          data: {
-            userId: actor.userId,
-            residentialId,
-            p256dh,
-            auth,
-            userAgent,
-            revokedAt: null,
-          },
-        })
-      : await this.prisma.pushSubscription.create({
-          data: {
-            userId: actor.userId,
-            residentialId,
-            endpoint,
-            p256dh,
-            auth,
-            userAgent,
-          },
-        });
 
     await this.auditService.log({
       residentialId,
@@ -172,7 +204,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       entityId: record.id,
       metadata: {
         endpointHost: extractSafeEndpointHost(record.endpoint),
-        reactivated: Boolean(existing),
+        reactivated,
       },
     });
 
@@ -181,37 +213,47 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
   async listUserSubscriptions(actor: RequestUser): Promise<PushSubscriptionDto[]> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const items = await this.prisma.pushSubscription.findMany({
-      where: {
-        userId: actor.userId,
-        residentialId,
-        revokedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const items = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.pushSubscription.findMany({
+          where: {
+            userId: actor.userId,
+            residentialId,
+            revokedAt: null,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+    );
     return items.map((s) => this.mapSubscription(s));
   }
 
   async revokeSubscription(id: string, actor: RequestUser): Promise<{ revoked: true; id: string }> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.pushSubscription.findFirst({
-      where: {
-        id,
-        userId: actor.userId,
-        residentialId,
-        revokedAt: null,
-      },
-    });
-    if (!existing) {
-      throw new NotFoundException(
-        'Suscripción Push no encontrada o no pertenece a este usuario en el residencial activo',
-      );
-    }
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.pushSubscription.findFirst({
+          where: {
+            id,
+            userId: actor.userId,
+            residentialId,
+            revokedAt: null,
+          },
+        });
+        if (!found) {
+          throw new NotFoundException(
+            'Suscripción Push no encontrada o no pertenece a este usuario en el residencial activo',
+          );
+        }
 
-    await this.prisma.pushSubscription.update({
-      where: { id: existing.id },
-      data: { revokedAt: new Date() },
-    });
+        await tx.pushSubscription.update({
+          where: { id: found.id },
+          data: { revokedAt: new Date() },
+        });
+        return found;
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -232,22 +274,28 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     actor: RequestUser,
   ): Promise<{ revoked: true; id: string }> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.pushSubscription.findFirst({
-      where: {
-        endpoint: endpoint.trim(),
-        userId: actor.userId,
-        residentialId,
-        revokedAt: null,
-      },
-    });
-    if (!existing) {
-      throw new NotFoundException('Suscripción Push no encontrada para este dispositivo');
-    }
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.pushSubscription.findFirst({
+          where: {
+            endpoint: endpoint.trim(),
+            userId: actor.userId,
+            residentialId,
+            revokedAt: null,
+          },
+        });
+        if (!found) {
+          throw new NotFoundException('Suscripción Push no encontrada para este dispositivo');
+        }
 
-    await this.prisma.pushSubscription.update({
-      where: { id: existing.id },
-      data: { revokedAt: new Date() },
-    });
+        await tx.pushSubscription.update({
+          where: { id: found.id },
+          data: { revokedAt: new Date() },
+        });
+        return found;
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -264,10 +312,19 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   async revokeAllForUser(userId: string): Promise<number> {
-    const res = await this.prisma.pushSubscription.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    const res = await this.prisma.runWithTenantContext(
+      {
+        residentialId: null,
+        isPlatformAdmin: true,
+        actorUserId: userId,
+        reason: 'push_revoke_all_user_sessions',
+      },
+      async (tx) =>
+        tx.pushSubscription.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        }),
+    );
     return res.count;
   }
 
@@ -279,11 +336,20 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   async purgeRevokedSubscriptions(olderThanDays = 30): Promise<number> {
     const safeDays = Math.max(1, Math.floor(olderThanDays));
     const cutoff = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000);
-    const res = await this.prisma.pushSubscription.deleteMany({
-      where: {
-        revokedAt: { not: null, lt: cutoff },
+    const res = await this.prisma.runWithTenantContext(
+      {
+        residentialId: null,
+        isPlatformAdmin: true,
+        actorUserId: 'system',
+        reason: 'push_purge_revoked_subscriptions',
       },
-    });
+      async (tx) =>
+        tx.pushSubscription.deleteMany({
+          where: {
+            revokedAt: { not: null, lt: cutoff },
+          },
+        }),
+    );
     return res.count;
   }
 
@@ -309,13 +375,21 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       return { attempted: 0, delivered: 0, revoked: 0, failed: 0 };
     }
 
-    const subscriptions = await this.prisma.pushSubscription.findMany({
-      where: {
-        userId: notification.userId,
+    const subscriptions = await this.prisma.runWithTenantContext(
+      {
         residentialId: notification.residentialId,
-        revokedAt: null,
+        isPlatformAdmin: false,
+        actorUserId: notification.userId,
       },
-    });
+      async (tx) =>
+        tx.pushSubscription.findMany({
+          where: {
+            userId: notification.userId,
+            residentialId: notification.residentialId,
+            revokedAt: null,
+          },
+        }),
+    );
 
     if (subscriptions.length === 0) {
       return { attempted: 0, delivered: 0, revoked: 0, failed: 0 };
@@ -347,19 +421,35 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
       if (outcome === 'delivered') {
         delivered += 1;
-        await this.prisma.pushSubscription
-          .update({
-            where: { id: sub.id },
-            data: { lastUsedAt: new Date() },
-          })
+        await this.prisma
+          .runWithTenantContext(
+            {
+              residentialId: notification.residentialId,
+              isPlatformAdmin: false,
+              actorUserId: notification.userId,
+            },
+            async (tx) =>
+              tx.pushSubscription.update({
+                where: { id: sub.id },
+                data: { lastUsedAt: new Date() },
+              }),
+          )
           .catch(() => undefined);
       } else if (outcome === 'expired') {
         revoked += 1;
-        await this.prisma.pushSubscription
-          .update({
-            where: { id: sub.id },
-            data: { revokedAt: new Date() },
-          })
+        await this.prisma
+          .runWithTenantContext(
+            {
+              residentialId: notification.residentialId,
+              isPlatformAdmin: false,
+              actorUserId: notification.userId,
+            },
+            async (tx) =>
+              tx.pushSubscription.update({
+                where: { id: sub.id },
+                data: { revokedAt: new Date() },
+              }),
+          )
           .catch(() => undefined);
       } else {
         failed += 1;
@@ -450,9 +540,10 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   private async assertActiveMembershipIfRequired(
     residentialId: string,
     actor: RequestUser,
+    tx: Prisma.TransactionClient,
   ): Promise<void> {
     if (actor.isPlatformAdmin) return;
-    const member = await this.prisma.residentialMember.findUnique({
+    const member = await tx.residentialMember.findUnique({
       where: { residentialId_userId: { residentialId, userId: actor.userId } },
       select: { status: true },
     });
