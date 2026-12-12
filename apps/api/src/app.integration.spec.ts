@@ -118,6 +118,9 @@ describe('SAC API HTTP Integration (Auth, CSRF, RBAC, Multi-Tenant)', () => {
         create: jest.fn().mockResolvedValue({ id: 'audit-1' }),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+        cb(prismaMock),
+      ),
     };
 
     const moduleRef = await Test.createTestingModule({

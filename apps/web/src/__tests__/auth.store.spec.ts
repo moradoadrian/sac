@@ -1,7 +1,9 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { MembershipStatus, PermissionCode, RoleCode } from '@sac/shared-types';
 import { useAuthStore } from '@/stores/auth.store';
+import { authService } from '@/services/auth.service';
+import { pushService } from '@/services/push.service';
 
 describe('useAuthStore', () => {
   beforeEach(() => {
@@ -47,5 +49,26 @@ describe('useAuthStore', () => {
     // SUPERADMIN obtiene permisos globales
     store.user.isPlatformAdmin = true;
     expect(store.hasPermission(PermissionCode.RESIDENTIALS_CREATE)).toBe(true);
+  });
+
+  it('revokes device Web Push subscription before completing logout', async () => {
+    const store = useAuthStore();
+    const callOrder: string[] = [];
+
+    const unsubSpy = vi
+      .spyOn(pushService, 'unsubscribeCurrentDevice')
+      .mockImplementation(async () => {
+        callOrder.push('push.unsubscribe');
+      });
+    const logoutSpy = vi.spyOn(authService, 'logout').mockImplementation(async () => {
+      callOrder.push('auth.logout');
+    });
+
+    await store.logout();
+
+    expect(callOrder).toEqual(['push.unsubscribe', 'auth.logout']);
+    expect(store.user).toBeNull();
+    unsubSpy.mockRestore();
+    logoutSpy.mockRestore();
   });
 });

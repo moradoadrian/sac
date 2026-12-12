@@ -45,7 +45,7 @@ describe('MembershipsService', () => {
   });
 
   it('prevents deactivating a membership belonging to another residential or self-deactivation', async () => {
-    const prismaMock = {
+    const prismaMock: any = {
       residentialMember: {
         findFirst: jest
           .fn()
@@ -53,6 +53,9 @@ describe('MembershipsService', () => {
           .mockResolvedValueOnce({ id: 'm-self', userId: adminResA.userId, residentialId: RES_A }),
       },
     };
+    prismaMock.runWithTenantContext = jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    );
     const service = new MembershipsService(
       prismaMock as never,
       { log: jest.fn() } as never,
@@ -73,10 +76,19 @@ describe('MembershipsService', () => {
           userId: 'guard-1',
           residentialId: RES_A,
         }),
+        update: memberUpdate,
       },
-      $transaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
+      refreshSession: { updateMany: refreshUpdateMany },
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
         cb({
-          residentialMember: { update: memberUpdate },
+          residentialMember: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: 'm-1',
+              userId: 'guard-1',
+              residentialId: RES_A,
+            }),
+            update: memberUpdate,
+          },
           refreshSession: { updateMany: refreshUpdateMany },
         }),
       ),

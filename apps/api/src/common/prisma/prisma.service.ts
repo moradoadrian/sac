@@ -87,14 +87,20 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     const useRlsRole = ctx.enforceRlsRole ?? this.enforceRlsRoleByDefault;
 
-    return this.$transaction(async (tx) => {
-      if (useRlsRole) {
-        // Identificador validado estrictamente en constructor con SAFE_PG_IDENTIFIER_REGEX
-        await tx.$executeRawUnsafe(`SET LOCAL ROLE "${this.rlsRuntimeRole}"`);
-      }
-      await tx.$executeRaw`SELECT set_config('app.current_residential_id', ${normalizedResidentialId ?? ''}, true)`;
-      await tx.$executeRaw`SELECT set_config('app.is_platform_admin', ${ctx.isPlatformAdmin ? 'true' : 'false'}, true)`;
-      return operation(tx);
-    });
+    return this.$transaction(
+      async (tx) => {
+        if (useRlsRole) {
+          // Identificador validado estrictamente en constructor con SAFE_PG_IDENTIFIER_REGEX
+          await tx.$executeRawUnsafe(`SET LOCAL ROLE "${this.rlsRuntimeRole}"`);
+        }
+        await tx.$executeRaw`
+          SELECT
+            set_config('app.current_residential_id', ${normalizedResidentialId ?? ''}, true),
+            set_config('app.is_platform_admin', ${ctx.isPlatformAdmin ? 'true' : 'false'}, true)
+        `;
+        return operation(tx);
+      },
+      { maxWait: 10_000, timeout: 15_000 },
+    );
   }
 }

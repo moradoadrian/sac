@@ -144,192 +144,193 @@ export class InvitationsService {
       throw new BadRequestException('Especifique visitorId o newVisitor, no ambos al mismo tiempo');
     }
 
-    // 2. Validar vivienda dentro del residencial activo
-    const property = await this.prisma.property.findFirst({
-      where: { id: dto.propertyId, residentialId },
-    });
-    if (!property) {
-      throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
-    }
-    if (!property.isActive) {
-      throw new BadRequestException('No se pueden crear invitaciones para una vivienda inactiva');
-    }
-
-    // 3. Validar residente responsable y autorización sobre la vivienda
-    let createdByUserId = actor.userId;
-    if (!isAdmin) {
-      if (dto.residentUserId && dto.residentUserId !== actor.userId) {
-        throw new ForbiddenException(
-          'Un residente no puede crear invitaciones en nombre de otro usuario',
-        );
-      }
-      const residentLink = await this.prisma.propertyResident.findFirst({
-        where: { residentialId, propertyId: dto.propertyId, userId: actor.userId, isActive: true },
-      });
-      if (!residentLink) {
-        throw new ForbiddenException(
-          'Solo puede generar invitaciones para viviendas donde usted es residente activo',
-        );
-      }
-      if (!residentLink.canCreateInvitations) {
-        throw new ForbiddenException(
-          'No cuenta con permiso para generar invitaciones en esta vivienda',
-        );
-      }
-      if (
-        (residentLink.validFrom && residentLink.validFrom > now) ||
-        (residentLink.validUntil && residentLink.validUntil < now)
-      ) {
-        throw new ForbiddenException('Su vigencia como residente en esta vivienda no está activa');
-      }
-    } else if (dto.residentUserId) {
-      const residentLink = await this.prisma.propertyResident.findFirst({
-        where: {
-          residentialId,
-          propertyId: dto.propertyId,
-          userId: dto.residentUserId,
-          isActive: true,
-        },
-      });
-      if (!residentLink) {
-        throw new BadRequestException(
-          'El residente indicado no está activo en la vivienda seleccionada',
-        );
-      }
-      createdByUserId = dto.residentUserId;
-    } else {
-      // Si el ADMIN/SUPERADMIN no especificó residentUserId, validar si tiene membresía en este residencial
-      const actorMember = await this.prisma.residentialMember.findUnique({
-        where: { residentialId_userId: { residentialId, userId: actor.userId } },
-      });
-      if (!actorMember) {
-        const primaryResident = await this.prisma.propertyResident.findFirst({
-          where: { residentialId, propertyId: dto.propertyId, isActive: true },
-          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-        });
-        if (!primaryResident) {
-          throw new BadRequestException(
-            'Debe especificar un residente responsable activo para esta vivienda',
-          );
-        }
-        createdByUserId = primaryResident.userId;
-      }
-    }
-
     // 4. Generar token QR criptográfico (solo hash en BD)
     const { rawToken, tokenHash } = this.qrTokenService.generate();
     const initialStatus = validFrom > now ? InvitationStatus.PENDING : InvitationStatus.ACTIVE;
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      let visitorId = dto.visitorId;
-
-      if (visitorId) {
-        const visitor = await tx.visitor.findFirst({
-          where: { id: visitorId, residentialId },
+    const created = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        // 2. Validar vivienda dentro del residencial activo
+        const property = await tx.property.findFirst({
+          where: { id: dto.propertyId, residentialId },
         });
-        if (!visitor) {
-          throw new NotFoundException('El visitante especificado no pertenece a este residencial');
+        if (!property) {
+          throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
         }
-        if (!visitor.isActive) {
-          throw new BadRequestException('No se pueden crear invitaciones para un visitante inactivo');
-        }
-      } else if (dto.newVisitor) {
-        const fullName = dto.newVisitor.fullName.trim();
-        const phone = dto.newVisitor.phone?.trim() || null;
-
-        if (dto.newVisitor.documentLast4 && !dto.newVisitor.documentType) {
-          throw new BadRequestException(
-            'Si proporciona los últimos dígitos del documento, indique también el tipo de documento',
-          );
+        if (!property.isActive) {
+          throw new BadRequestException('No se pueden crear invitaciones para una vivienda inactiva');
         }
 
-        const existingVisitor = phone
-          ? await tx.visitor.findFirst({
-              where: {
-                residentialId,
-                fullName: { equals: fullName, mode: 'insensitive' },
-                phone,
-              },
-            })
-          : null;
-
-        if (existingVisitor) {
-          if (!existingVisitor.isActive) {
-            throw new ConflictException(
-              `El visitante '${fullName}' existe pero está inactivo en este residencial`,
+        // 3. Validar residente responsable y autorización sobre la vivienda
+        let createdByUserId = actor.userId;
+        if (!isAdmin) {
+          if (dto.residentUserId && dto.residentUserId !== actor.userId) {
+            throw new ForbiddenException(
+              'Un residente no puede crear invitaciones en nombre de otro usuario',
             );
           }
-          visitorId = existingVisitor.id;
-        } else {
-          const newVisitor = await tx.visitor.create({
-            data: {
+          const residentLink = await tx.propertyResident.findFirst({
+            where: { residentialId, propertyId: dto.propertyId, userId: actor.userId, isActive: true },
+          });
+          if (!residentLink) {
+            throw new ForbiddenException(
+              'Solo puede generar invitaciones para viviendas donde usted es residente activo',
+            );
+          }
+          if (!residentLink.canCreateInvitations) {
+            throw new ForbiddenException(
+              'No cuenta con permiso para generar invitaciones en esta vivienda',
+            );
+          }
+          if (
+            (residentLink.validFrom && residentLink.validFrom > now) ||
+            (residentLink.validUntil && residentLink.validUntil < now)
+          ) {
+            throw new ForbiddenException('Su vigencia como residente en esta vivienda no está activa');
+          }
+        } else if (dto.residentUserId) {
+          const residentLink = await tx.propertyResident.findFirst({
+            where: {
               residentialId,
-              fullName,
-              phone,
-              email: dto.newVisitor.email?.trim().toLowerCase() || null,
-              documentType: dto.newVisitor.documentType?.trim() || null,
-              documentLast4: dto.newVisitor.documentLast4?.trim().slice(-4) || null,
-              notes: dto.newVisitor.notes?.trim() || null,
+              propertyId: dto.propertyId,
+              userId: dto.residentUserId,
               isActive: true,
             },
           });
-          visitorId = newVisitor.id;
+          if (!residentLink) {
+            throw new BadRequestException(
+              'El residente indicado no está activo en la vivienda seleccionada',
+            );
+          }
+          createdByUserId = dto.residentUserId;
+        } else {
+          // Si el ADMIN/SUPERADMIN no especificó residentUserId, validar si tiene membresía en este residencial
+          const actorMember = await tx.residentialMember.findUnique({
+            where: { residentialId_userId: { residentialId, userId: actor.userId } },
+          });
+          if (!actorMember) {
+            const primaryResident = await tx.propertyResident.findFirst({
+              where: { residentialId, propertyId: dto.propertyId, isActive: true },
+              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+            });
+            if (!primaryResident) {
+              throw new BadRequestException(
+                'Debe especificar un residente responsable activo para esta vivienda',
+              );
+            }
+            createdByUserId = primaryResident.userId;
+          }
         }
-      }
 
-      const invitation = await tx.invitation.create({
-        data: {
-          residentialId,
-          propertyId: dto.propertyId,
-          visitorId: visitorId!,
-          createdByUserId,
-          type,
-          status: initialStatus,
-          validFrom,
-          validUntil,
-          maxEntries,
-          entriesCount: 0,
-          companionsCount: dto.companionsCount ?? 0,
-          purpose: dto.purpose?.trim() || null,
-          notes: dto.notes?.trim() || null,
-          tokens: {
-            create: {
-              tokenHash,
-              expiresAt: validUntil,
+        let visitorId = dto.visitorId;
+
+        if (visitorId) {
+          const visitor = await tx.visitor.findFirst({
+            where: { id: visitorId, residentialId },
+          });
+          if (!visitor) {
+            throw new NotFoundException('El visitante especificado no pertenece a este residencial');
+          }
+          if (!visitor.isActive) {
+            throw new BadRequestException('No se pueden crear invitaciones para un visitante inactivo');
+          }
+        } else if (dto.newVisitor) {
+          const fullName = dto.newVisitor.fullName.trim();
+          const phone = dto.newVisitor.phone?.trim() || null;
+
+          if (dto.newVisitor.documentLast4 && !dto.newVisitor.documentType) {
+            throw new BadRequestException(
+              'Si proporciona los últimos dígitos del documento, indique también el tipo de documento',
+            );
+          }
+
+          const existingVisitor = phone
+            ? await tx.visitor.findFirst({
+                where: {
+                  residentialId,
+                  fullName: { equals: fullName, mode: 'insensitive' },
+                  phone,
+                },
+              })
+            : null;
+
+          if (existingVisitor) {
+            if (!existingVisitor.isActive) {
+              throw new ConflictException(
+                `El visitante '${fullName}' existe pero está inactivo en este residencial`,
+              );
+            }
+            visitorId = existingVisitor.id;
+          } else {
+            const newVisitor = await tx.visitor.create({
+              data: {
+                residentialId,
+                fullName,
+                phone,
+                email: dto.newVisitor.email?.trim().toLowerCase() || null,
+                documentType: dto.newVisitor.documentType?.trim() || null,
+                documentLast4: dto.newVisitor.documentLast4?.trim().slice(-4) || null,
+                notes: dto.newVisitor.notes?.trim() || null,
+                isActive: true,
+              },
+            });
+            visitorId = newVisitor.id;
+          }
+        }
+
+        return tx.invitation.create({
+          data: {
+            residentialId,
+            propertyId: dto.propertyId,
+            visitorId: visitorId!,
+            createdByUserId,
+            type,
+            status: initialStatus,
+            validFrom,
+            validUntil,
+            maxEntries,
+            entriesCount: 0,
+            companionsCount: dto.companionsCount ?? 0,
+            purpose: dto.purpose?.trim() || null,
+            notes: dto.notes?.trim() || null,
+            tokens: {
+              create: {
+                tokenHash,
+                expiresAt: validUntil,
+              },
+            },
+            ...(dto.vehicle
+              ? {
+                  vehicles: {
+                    create: {
+                      licensePlate: normalizeLicensePlate(dto.vehicle.licensePlate),
+                      vehicleType: dto.vehicle.vehicleType ?? null,
+                      brand: dto.vehicle.brand?.trim() || null,
+                      model: dto.vehicle.model?.trim() || null,
+                      color: dto.vehicle.color?.trim() || null,
+                    },
+                  },
+                }
+              : {}),
+            events: {
+              create: [
+                {
+                  eventType: InvitationEventType.CREATED,
+                  actorUserId: actor.userId,
+                  metadata: { type, maxEntries, companionsCount: dto.companionsCount ?? 0 },
+                },
+                {
+                  eventType: InvitationEventType.TOKEN_GENERATED,
+                  actorUserId: actor.userId,
+                },
+              ],
             },
           },
-          ...(dto.vehicle
-            ? {
-                vehicles: {
-                  create: {
-                    licensePlate: normalizeLicensePlate(dto.vehicle.licensePlate),
-                    vehicleType: dto.vehicle.vehicleType ?? null,
-                    brand: dto.vehicle.brand?.trim() || null,
-                    model: dto.vehicle.model?.trim() || null,
-                    color: dto.vehicle.color?.trim() || null,
-                  },
-                },
-              }
-            : {}),
-          events: {
-            create: [
-              {
-                eventType: InvitationEventType.CREATED,
-                actorUserId: actor.userId,
-                metadata: { type, maxEntries, companionsCount: dto.companionsCount ?? 0 },
-              },
-              {
-                eventType: InvitationEventType.TOKEN_GENERATED,
-                actorUserId: actor.userId,
-              },
-            ],
-          },
-        },
-        include: this.invitationInclude,
-      });
-
-      return invitation;
-    });
+          include: this.invitationInclude,
+        });
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -407,16 +408,20 @@ export class InvitationsService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.invitation.findMany({
-        where,
-        include: this.invitationInclude,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.invitation.count({ where }),
-    ]);
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.invitation.findMany({
+            where,
+            include: this.invitationInclude,
+            orderBy: { createdAt: 'desc' },
+            skip,
+            take: limit,
+          }),
+          tx.invitation.count({ where }),
+        ]),
+    );
 
     return {
       items: items.map((i) => this.mapInvitation(i)),
@@ -429,16 +434,20 @@ export class InvitationsService {
 
   async findOne(id: string, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const invitation = await this.prisma.invitation.findFirst({
-      where: { id, residentialId },
-      include: {
-        ...this.invitationInclude,
-        events: {
-          orderBy: { createdAt: 'desc' },
-          take: 25,
-        },
-      },
-    });
+    const invitation = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.invitation.findFirst({
+          where: { id, residentialId },
+          include: {
+            ...this.invitationInclude,
+            events: {
+              orderBy: { createdAt: 'desc' },
+              take: 25,
+            },
+          },
+        }),
+    );
     if (!invitation) {
       throw new NotFoundException('Invitación no encontrada en este residencial');
     }
@@ -465,17 +474,21 @@ export class InvitationsService {
    */
   async getQrMetadata(id: string, actor: RequestUser): Promise<InvitationQrMetaResponse> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const invitation = await this.prisma.invitation.findFirst({
-      where: { id, residentialId },
-      include: {
-        tokens: {
-          where: { revokedAt: null, usedAt: null },
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: { id: true, expiresAt: true },
-        },
-      },
-    });
+    const invitation = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.invitation.findFirst({
+          where: { id, residentialId },
+          include: {
+            tokens: {
+              where: { revokedAt: null, usedAt: null },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: { id: true, expiresAt: true },
+            },
+          },
+        }),
+    );
     if (!invitation) {
       throw new NotFoundException('Invitación no encontrada en este residencial');
     }
@@ -510,49 +523,52 @@ export class InvitationsService {
 
   async revoke(id: string, dto: RevokeInvitationDto, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const invitation = await this.prisma.invitation.findFirst({
-      where: { id, residentialId },
-    });
-    if (!invitation) {
-      throw new NotFoundException('Invitación no encontrada en este residencial');
-    }
-
-    if (!this.isAdmin(actor) && invitation.createdByUserId !== actor.userId) {
-      throw new ForbiddenException('Solo puede revocar sus propias invitaciones');
-    }
-
-    if (invitation.status === InvitationStatus.REVOKED) {
-      throw new BadRequestException('La invitación ya se encuentra revocada');
-    }
-
     const now = new Date();
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.invitationToken.updateMany({
-        where: { residentialId, invitationId: id, revokedAt: null },
-        data: { revokedAt: now },
-      });
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const invitation = await tx.invitation.findFirst({
+          where: { id, residentialId },
+        });
+        if (!invitation) {
+          throw new NotFoundException('Invitación no encontrada en este residencial');
+        }
 
-      const rev = await tx.invitation.update({
-        where: { id_residentialId: { id, residentialId } },
-        data: {
-          status: InvitationStatus.REVOKED,
-          revokedAt: now,
-        },
-        include: this.invitationInclude,
-      });
+        if (!this.isAdmin(actor) && invitation.createdByUserId !== actor.userId) {
+          throw new ForbiddenException('Solo puede revocar sus propias invitaciones');
+        }
 
-      await tx.invitationEvent.create({
-        data: {
-          residentialId,
-          invitationId: id,
-          eventType: InvitationEventType.REVOKED,
-          actorUserId: actor.userId,
-          metadata: dto.reason ? { reason: dto.reason.trim() } : Prisma.JsonNull,
-        },
-      });
+        if (invitation.status === InvitationStatus.REVOKED) {
+          throw new BadRequestException('La invitación ya se encuentra revocada');
+        }
 
-      return rev;
-    });
+        await tx.invitationToken.updateMany({
+          where: { residentialId, invitationId: id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+
+        const rev = await tx.invitation.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            status: InvitationStatus.REVOKED,
+            revokedAt: now,
+          },
+          include: this.invitationInclude,
+        });
+
+        await tx.invitationEvent.create({
+          data: {
+            residentialId,
+            invitationId: id,
+            eventType: InvitationEventType.REVOKED,
+            actorUserId: actor.userId,
+            metadata: dto.reason ? { reason: dto.reason.trim() } : Prisma.JsonNull,
+          },
+        });
+
+        return rev;
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -568,56 +584,59 @@ export class InvitationsService {
 
   async regenerateQr(id: string, actor: RequestUser): Promise<InvitationWithQrResponse> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const invitation = await this.prisma.invitation.findFirst({
-      where: { id, residentialId },
-    });
-    if (!invitation) {
-      throw new NotFoundException('Invitación no encontrada en este residencial');
-    }
-
-    if (!this.isAdmin(actor) && invitation.createdByUserId !== actor.userId) {
-      throw new ForbiddenException('Solo puede regenerar el QR de sus propias invitaciones');
-    }
-
-    const effective = computeEffectiveInvitationStatus(invitation);
-    if (effective !== InvitationStatus.ACTIVE && effective !== InvitationStatus.PENDING) {
-      throw new BadRequestException(
-        `No se puede regenerar el QR de una invitación en estado ${effective}`,
-      );
-    }
-
     const { rawToken, tokenHash } = this.qrTokenService.generate();
     const now = new Date();
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.invitationToken.updateMany({
-        where: { residentialId, invitationId: id, revokedAt: null },
-        data: { revokedAt: now },
-      });
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const invitation = await tx.invitation.findFirst({
+          where: { id, residentialId },
+        });
+        if (!invitation) {
+          throw new NotFoundException('Invitación no encontrada en este residencial');
+        }
 
-      await tx.invitationToken.create({
-        data: {
-          residentialId,
-          invitationId: id,
-          tokenHash,
-          expiresAt: invitation.validUntil,
-        },
-      });
+        if (!this.isAdmin(actor) && invitation.createdByUserId !== actor.userId) {
+          throw new ForbiddenException('Solo puede regenerar el QR de sus propias invitaciones');
+        }
 
-      await tx.invitationEvent.create({
-        data: {
-          residentialId,
-          invitationId: id,
-          eventType: InvitationEventType.TOKEN_REGENERATED,
-          actorUserId: actor.userId,
-        },
-      });
+        const effective = computeEffectiveInvitationStatus(invitation);
+        if (effective !== InvitationStatus.ACTIVE && effective !== InvitationStatus.PENDING) {
+          throw new BadRequestException(
+            `No se puede regenerar el QR de una invitación en estado ${effective}`,
+          );
+        }
 
-      return tx.invitation.findFirstOrThrow({
-        where: { id, residentialId },
-        include: this.invitationInclude,
-      });
-    });
+        await tx.invitationToken.updateMany({
+          where: { residentialId, invitationId: id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+
+        await tx.invitationToken.create({
+          data: {
+            residentialId,
+            invitationId: id,
+            tokenHash,
+            expiresAt: invitation.validUntil,
+          },
+        });
+
+        await tx.invitationEvent.create({
+          data: {
+            residentialId,
+            invitationId: id,
+            eventType: InvitationEventType.TOKEN_REGENERATED,
+            actorUserId: actor.userId,
+          },
+        });
+
+        return tx.invitation.findFirstOrThrow({
+          where: { id, residentialId },
+          include: this.invitationInclude,
+        });
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -630,7 +649,7 @@ export class InvitationsService {
     return {
       invitation: this.mapInvitation(updated),
       qrToken: rawToken,
-      tokenExpiresAt: invitation.validUntil.toISOString(),
+      tokenExpiresAt: updated.validUntil.toISOString(),
     };
   }
 
@@ -650,15 +669,18 @@ export class InvitationsService {
     const consume = dto.consume ?? true;
     const now = new Date();
 
-    const outcome = await this.prisma.$transaction(async (tx) => {
-      return this.validateAndOptionallyConsumeInTx(tx, {
-        residentialId,
-        tokenHash,
-        actorUserId: actor.userId,
-        consume,
-        now,
-      });
-    });
+    const outcome = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        return this.validateAndOptionallyConsumeInTx(tx, {
+          residentialId,
+          tokenHash,
+          actorUserId: actor.userId,
+          consume,
+          now,
+        });
+      },
+    );
 
     await this.auditService.log({
       residentialId,

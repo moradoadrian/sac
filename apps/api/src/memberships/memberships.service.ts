@@ -52,29 +52,33 @@ export class MembershipsService {
       };
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.residentialMember.findMany({
-        where,
-        include: {
-          residential: { select: { id: true, name: true, slug: true } },
-          user: {
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true,
-              phone: true,
-              isActive: true,
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.residentialMember.findMany({
+            where,
+            include: {
+              residential: { select: { id: true, name: true, slug: true } },
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  firstName: true,
+                  lastName: true,
+                  phone: true,
+                  isActive: true,
+                },
+              },
+              memberRoles: { include: { role: true } },
             },
-          },
-          memberRoles: { include: { role: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.residentialMember.count({ where }),
-    ]);
+            orderBy: { createdAt: 'desc' },
+            skip,
+            take: limit,
+          }),
+          tx.residentialMember.count({ where }),
+        ]),
+    );
 
     return {
       items: items.map((m) => this.mapMembership(m)),
@@ -123,81 +127,84 @@ export class MembershipsService {
     this.tenantPolicy.assertAssignableTenantRoles(input.roles);
 
     const uniqueRoles = Array.from(new Set(input.roles));
-    const [user, residential, roleEntities] = await Promise.all([
-      this.prisma.user.findUnique({ where: { id: input.userId } }),
-      this.prisma.residential.findUnique({ where: { id: residentialId } }),
-      this.prisma.role.findMany({
-        where: { code: { in: uniqueRoles }, isSystem: true },
-      }),
-    ]);
-
-    if (!user) throw new NotFoundException('Usuario no encontrado');
-    if (!residential) throw new NotFoundException('Residencial no encontrado');
-    if (roleEntities.length !== uniqueRoles.length) {
-      throw new BadRequestException('Uno o más roles especificados no existen');
-    }
-
     const nextStatus = input.status ?? MembershipStatus.ACTIVE;
 
-    const membership = await this.prisma.$transaction(async (tx) => {
-      const member = await tx.residentialMember.upsert({
-        where: {
-          residentialId_userId: {
-            residentialId,
-            userId: input.userId,
-          },
-        },
-        update: {
-          status: nextStatus,
-        },
-        create: {
-          residentialId,
-          userId: input.userId,
-          status: nextStatus,
-        },
-      });
+    const membership = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const [user, residential, roleEntities] = await Promise.all([
+          tx.user.findUnique({ where: { id: input.userId } }),
+          tx.residential.findUnique({ where: { id: residentialId } }),
+          tx.role.findMany({
+            where: { code: { in: uniqueRoles }, isSystem: true },
+          }),
+        ]);
 
-      await tx.memberRole.deleteMany({
-        where: { memberId: member.id, residentialId },
-      });
+        if (!user) throw new NotFoundException('Usuario no encontrado');
+        if (!residential) throw new NotFoundException('Residencial no encontrado');
+        if (roleEntities.length !== uniqueRoles.length) {
+          throw new BadRequestException('Uno o más roles especificados no existen');
+        }
 
-      await tx.memberRole.createMany({
-        data: roleEntities.map((role) => ({
-          residentialId,
-          memberId: member.id,
-          roleId: role.id,
-        })),
-      });
-
-      if (nextStatus !== MembershipStatus.ACTIVE) {
-        await tx.refreshSession.updateMany({
+        const member = await tx.residentialMember.upsert({
           where: {
-            userId: input.userId,
-            activeResidentialId: residentialId,
-            revokedAt: null,
-          },
-          data: { activeResidentialId: null },
-        });
-      }
-
-      return tx.residentialMember.findUnique({
-        where: { id: member.id },
-        include: {
-          residential: { select: { id: true, name: true, slug: true } },
-          user: {
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true,
-              phone: true,
-              isActive: true,
+            residentialId_userId: {
+              residentialId,
+              userId: input.userId,
             },
           },
-          memberRoles: { include: { role: true } },
-        },
-      });
-    });
+          update: {
+            status: nextStatus,
+          },
+          create: {
+            residentialId,
+            userId: input.userId,
+            status: nextStatus,
+          },
+        });
+
+        await tx.memberRole.deleteMany({
+          where: { memberId: member.id, residentialId },
+        });
+
+        await tx.memberRole.createMany({
+          data: roleEntities.map((role) => ({
+            residentialId,
+            memberId: member.id,
+            roleId: role.id,
+          })),
+        });
+
+        if (nextStatus !== MembershipStatus.ACTIVE) {
+          await tx.refreshSession.updateMany({
+            where: {
+              userId: input.userId,
+              activeResidentialId: residentialId,
+              revokedAt: null,
+            },
+            data: { activeResidentialId: null },
+          });
+        }
+
+        return tx.residentialMember.findUnique({
+          where: { id: member.id },
+          include: {
+            residential: { select: { id: true, name: true, slug: true } },
+            user: {
+              select: {
+                id: true,
+                email: true,
+                firstName: true,
+                lastName: true,
+                phone: true,
+                isActive: true,
+              },
+            },
+            memberRoles: { include: { role: true } },
+          },
+        });
+      },
+    );
 
     await this.auditService.log({
       residentialId,
@@ -218,10 +225,14 @@ export class MembershipsService {
   async update(id: string, dto: UpdateMembershipDto, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.residentialMember.findFirst({
-      where: { id, residentialId },
-      include: { memberRoles: { include: { role: true } } },
-    });
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.residentialMember.findFirst({
+          where: { id, residentialId },
+          include: { memberRoles: { include: { role: true } } },
+        }),
+    );
     if (!existing) {
       throw new NotFoundException('Membresía no encontrada en el residencial activo');
     }
@@ -241,32 +252,38 @@ export class MembershipsService {
   async deactivate(id: string, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
 
-    const existing = await this.prisma.residentialMember.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Membresía no encontrada en el residencial activo');
-    }
+    const existing = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.residentialMember.findFirst({
+          where: { id, residentialId },
+        });
+        if (!found) {
+          throw new NotFoundException('Membresía no encontrada en el residencial activo');
+        }
 
-    if (existing.userId === actor.userId && !actor.isPlatformAdmin) {
-      throw new BadRequestException('No puede desactivar su propia membresía en este residencial');
-    }
+        if (found.userId === actor.userId && !actor.isPlatformAdmin) {
+          throw new BadRequestException(
+            'No puede desactivar su propia membresía en este residencial',
+          );
+        }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.residentialMember.update({
-        where: { id_residentialId: { id, residentialId } },
-        data: { status: MembershipStatus.INACTIVE },
-      });
+        await tx.residentialMember.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { status: MembershipStatus.INACTIVE },
+        });
 
-      await tx.refreshSession.updateMany({
-        where: {
-          userId: existing.userId,
-          activeResidentialId: residentialId,
-          revokedAt: null,
-        },
-        data: { activeResidentialId: null },
-      });
-    });
+        await tx.refreshSession.updateMany({
+          where: {
+            userId: found.userId,
+            activeResidentialId: residentialId,
+            revokedAt: null,
+          },
+          data: { activeResidentialId: null },
+        });
+        return found;
+      },
+    );
 
     await this.auditService.log({
       residentialId,

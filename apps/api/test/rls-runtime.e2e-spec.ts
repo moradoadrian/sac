@@ -225,4 +225,153 @@ describe('PostgreSQL RLS Runtime Enforcement (E2E — Neon development)', () => 
     expect(result.activeRole).toBe('sac_app_runtime');
     expect(result.ids).toEqual([propertyAId, propertyBId].sort());
   });
+
+  it('impide acceso a datos tenant-scoped cuando no se establece contexto residencial', async () => {
+    // 1. PrismaService rechaza explícitamente abrir contexto sin residentialId si no es SUPERADMIN
+    await expect(
+      prisma.runWithTenantContext(
+        { residentialId: null, isPlatformAdmin: false },
+        async (tx) => tx.property.findMany(),
+      ),
+    ).rejects.toThrow(/residentialId/i);
+
+    // 2. Incluso ejecutando SQL directo bajo sac_app_runtime sin GUC fijado, PostgreSQL RLS devuelve 0 filas
+    const leaked = await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET LOCAL ROLE "sac_app_runtime"');
+      await tx.$executeRaw`
+        SELECT
+          set_config('app.current_residential_id', '', true),
+          set_config('app.is_platform_admin', 'false', true)
+      `;
+      const props = await tx.property.findMany({
+        where: { id: { in: [propertyAId, propertyBId] } },
+      });
+      const visitors = await tx.visitor.findMany({
+        where: { id: { in: [visitorAId, visitorBId] } },
+      });
+      return { propsCount: props.length, visitorsCount: visitors.length };
+    });
+
+    expect(leaked.propsCount).toBe(0);
+    expect(leaked.visitorsCount).toBe(0);
+  });
+
+  it('aísla notificaciones y suscripciones Web Push por residencial en PostgreSQL RLS', async () => {
+    const userA = await prisma.user.create({
+      data: {
+        email: `rls-user-a-${runSuffix}@sac.test`,
+        passwordHash: 'not-a-login-hash',
+        firstName: 'RLS',
+        lastName: 'UserA',
+        isActive: true,
+      },
+    });
+    const userB = await prisma.user.create({
+      data: {
+        email: `rls-user-b-${runSuffix}@sac.test`,
+        passwordHash: 'not-a-login-hash',
+        firstName: 'RLS',
+        lastName: 'UserB',
+        isActive: true,
+      },
+    });
+
+    try {
+      await prisma.residentialMember.createMany({
+        data: [
+          { residentialId: residentialAId, userId: userA.id, status: 'ACTIVE' },
+          { residentialId: residentialBId, userId: userB.id, status: 'ACTIVE' },
+        ],
+      });
+
+      const notifA = await prisma.notification.create({
+        data: {
+          residentialId: residentialAId,
+          userId: userA.id,
+          propertyId: propertyAId,
+          type: 'SYSTEM',
+          title: 'Aviso A',
+          message: 'Solo tenant A',
+        },
+      });
+      const notifB = await prisma.notification.create({
+        data: {
+          residentialId: residentialBId,
+          userId: userB.id,
+          propertyId: propertyBId,
+          type: 'SYSTEM',
+          title: 'Aviso B',
+          message: 'Solo tenant B',
+        },
+      });
+
+      const pushA = await prisma.pushSubscription.create({
+        data: {
+          residentialId: residentialAId,
+          userId: userA.id,
+          endpoint: `https://push.rls-test.local/a/${runSuffix}`,
+          p256dh: 'p256dh-test-a-1234567890',
+          auth: 'auth-test-a-123456',
+        },
+      });
+      const pushB = await prisma.pushSubscription.create({
+        data: {
+          residentialId: residentialBId,
+          userId: userB.id,
+          endpoint: `https://push.rls-test.local/b/${runSuffix}`,
+          p256dh: 'p256dh-test-b-1234567890',
+          auth: 'auth-test-b-123456',
+        },
+      });
+
+      // Desde contexto tenant A: solo visibles notifA y pushA; cero acceso a tenant B
+      const seenByA = await prisma.runWithTenantContext(
+        { residentialId: residentialAId, isPlatformAdmin: false, actorUserId: userA.id },
+        async (tx) => {
+          const notifs = await tx.notification.findMany({
+            where: { id: { in: [notifA.id, notifB.id] } },
+            select: { id: true },
+          });
+          const pushes = await tx.pushSubscription.findMany({
+            where: { id: { in: [pushA.id, pushB.id] } },
+            select: { id: true },
+          });
+          return { notifs: notifs.map((n) => n.id), pushes: pushes.map((p) => p.id) };
+        },
+      );
+
+      expect(seenByA.notifs).toEqual([notifA.id]);
+      expect(seenByA.pushes).toEqual([pushA.id]);
+
+      // Intento de insertar notificación para tenant B desde contexto A -> bloqueado por RLS
+      await expect(
+        prisma.runWithTenantContext(
+          { residentialId: residentialAId, isPlatformAdmin: false, actorUserId: userA.id },
+          async (tx) =>
+            tx.notification.create({
+              data: {
+                residentialId: residentialBId,
+                userId: userB.id,
+                type: 'SYSTEM',
+                title: 'Cross-tenant',
+                message: 'Debe fallar por RLS',
+              },
+            }),
+        ),
+      ).rejects.toThrow(/row-level security policy/i);
+    } finally {
+      await prisma.pushSubscription.deleteMany({
+        where: { userId: { in: [userA.id, userB.id] } },
+      });
+      await prisma.notification.deleteMany({
+        where: { userId: { in: [userA.id, userB.id] } },
+      });
+      await prisma.residentialMember.deleteMany({
+        where: { userId: { in: [userA.id, userB.id] } },
+      });
+      await prisma.user.deleteMany({
+        where: { id: { in: [userA.id, userB.id] } },
+      });
+    }
+  });
 });

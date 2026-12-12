@@ -27,12 +27,19 @@ describe('Multi-Tenant Isolation & Audit Sanitization', () => {
     allowedResidentialIds: [RES_A],
   };
 
+  const withRlsMock = <T extends Record<string, unknown>>(mock: T) => {
+    (mock as Record<string, unknown>).runWithTenantContext = jest.fn(
+      async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) => cb(mock),
+    );
+    return mock;
+  };
+
   it('prevents ADMIN of Residential A from reading or updating a property in Residential B', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const auditMock = { log: jest.fn() };
     const service = new PropertiesService(
       prismaMock as never,
@@ -53,11 +60,11 @@ describe('Multi-Tenant Isolation & Audit Sanitization', () => {
   });
 
   it('prevents ADMIN of Residential A from linking a resident to a property outside Residential A', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const auditMock = { log: jest.fn() };
     const service = new ResidentsService(
       prismaMock as never,
@@ -82,7 +89,7 @@ describe('Multi-Tenant Isolation & Audit Sanitization', () => {
   });
 
   it('prevents ADMIN of Residential A from linking a user who is not a member of Residential A', async () => {
-    const prismaMock = {
+    const prismaMock = withRlsMock({
       property: {
         findFirst: jest.fn().mockResolvedValue({ id: 'prop-a', residentialId: RES_A }),
       },
@@ -92,7 +99,7 @@ describe('Multi-Tenant Isolation & Audit Sanitization', () => {
       residentialMember: {
         findUnique: jest.fn().mockResolvedValue(null),
       },
-    };
+    });
     const auditMock = { log: jest.fn() };
     const service = new ResidentsService(
       prismaMock as never,

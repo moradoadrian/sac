@@ -89,6 +89,9 @@ describe('WebPushService (Unit)', () => {
         updateMany: jest.fn(),
         deleteMany: jest.fn().mockResolvedValue({ count: 3 }),
       },
+      runWithTenantContext: jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+        cb(prisma),
+      ),
     };
 
     transport = {

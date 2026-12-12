@@ -29,11 +29,14 @@ describe('VisitorsService', () => {
   });
 
   it('prevents duplicate visitor with same fullName and phone inside the same residential', async () => {
-    const prismaMock = {
+    const prismaMock: any = {
       visitor: {
         findFirst: jest.fn().mockResolvedValue({ id: 'v-existing' }),
       },
     };
+    prismaMock.runWithTenantContext = jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    );
     const service = new VisitorsService(prismaMock as never, { log: jest.fn() } as never, tenantPolicy);
     await expect(
       service.create({ fullName: 'Pedro López', phone: '+524771112233' }, adminA),
@@ -55,7 +58,7 @@ describe('VisitorsService', () => {
       updatedAt: new Date(),
       _count: { invitations: 2 },
     });
-    const prismaMock = {
+    const prismaMock: any = {
       visitor: {
         findFirst: jest
           .fn()
@@ -64,6 +67,9 @@ describe('VisitorsService', () => {
         update,
       },
     };
+    prismaMock.runWithTenantContext = jest.fn(async (_ctx: unknown, cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    );
     const auditMock = { log: jest.fn() };
     const service = new VisitorsService(prismaMock as never, auditMock as never, tenantPolicy);
 

@@ -161,19 +161,23 @@ export class NotificationsService {
       ...(query.type ? { type: query.type } : {}),
     };
 
-    const [items, total, unreadCount] = await this.prisma.$transaction([
-      this.prisma.notification.findMany({
-        where,
-        include: this.notificationInclude,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.notification.count({ where }),
-      this.prisma.notification.count({
-        where: { residentialId, userId: actor.userId, isRead: false },
-      }),
-    ]);
+    const [items, total, unreadCount] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        Promise.all([
+          tx.notification.findMany({
+            where,
+            include: this.notificationInclude,
+            orderBy: { createdAt: 'desc' },
+            skip,
+            take: limit,
+          }),
+          tx.notification.count({ where }),
+          tx.notification.count({
+            where: { residentialId, userId: actor.userId, isRead: false },
+          }),
+        ]),
+    );
 
     return {
       items: items.map((n) => this.mapNotification(n)),
@@ -187,40 +191,54 @@ export class NotificationsService {
 
   async getUnreadCount(actor: RequestUser): Promise<{ unreadCount: number }> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const unreadCount = await this.prisma.notification.count({
-      where: {
-        residentialId,
-        userId: actor.userId,
-        isRead: false,
-      },
-    });
+    const unreadCount = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.notification.count({
+          where: {
+            residentialId,
+            userId: actor.userId,
+            isRead: false,
+          },
+        }),
+    );
     return { unreadCount };
   }
 
   async markAsRead(id: string, actor: RequestUser): Promise<NotificationDto> {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.notification.findFirst({
-      where: { id, residentialId, userId: actor.userId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Notificación no encontrada para este usuario en el residencial activo');
-    }
-
     const now = new Date();
-    const updated = existing.isRead
-      ? await this.prisma.notification.findFirstOrThrow({
+
+    const { updated, unreadCount } = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.notification.findFirst({
           where: { id, residentialId, userId: actor.userId },
-          include: this.notificationInclude,
-        })
-      : await this.prisma.notification.update({
-          where: { id },
-          data: { isRead: true, readAt: now },
-          include: this.notificationInclude,
+        });
+        if (!existing) {
+          throw new NotFoundException(
+            'Notificación no encontrada para este usuario en el residencial activo',
+          );
+        }
+
+        const saved = existing.isRead
+          ? await tx.notification.findFirstOrThrow({
+              where: { id, residentialId, userId: actor.userId },
+              include: this.notificationInclude,
+            })
+          : await tx.notification.update({
+              where: { id },
+              data: { isRead: true, readAt: now },
+              include: this.notificationInclude,
+            });
+
+        const remainingUnread = await tx.notification.count({
+          where: { residentialId, userId: actor.userId, isRead: false },
         });
 
-    const unreadCount = await this.prisma.notification.count({
-      where: { residentialId, userId: actor.userId, isRead: false },
-    });
+        return { updated: saved, unreadCount: remainingUnread };
+      },
+    );
 
     await this.gateway?.emitNotificationsRead(actor.userId, residentialId, {
       notificationId: updated.id,
@@ -236,17 +254,21 @@ export class NotificationsService {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
     const now = new Date();
 
-    const result = await this.prisma.notification.updateMany({
-      where: {
-        residentialId,
-        userId: actor.userId,
-        isRead: false,
-      },
-      data: {
-        isRead: true,
-        readAt: now,
-      },
-    });
+    const result = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) =>
+        tx.notification.updateMany({
+          where: {
+            residentialId,
+            userId: actor.userId,
+            isRead: false,
+          },
+          data: {
+            isRead: true,
+            readAt: now,
+          },
+        }),
+    );
 
     await this.gateway?.emitNotificationsRead(actor.userId, residentialId, {
       notificationId: null,

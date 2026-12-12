@@ -149,25 +149,36 @@ export class UsersService {
       ? {}
       : { residentialId: actor.activeResidentialId ?? undefined };
 
-    const [users, total] = await this.prisma.$transaction([
-      this.prisma.user.findMany({
-        where,
-        include: {
-          platformAdmin: true,
-          memberships: {
-            where: membershipWhere,
+    const isPlatformScope = actor.isPlatformAdmin && !actor.activeResidentialId;
+
+    const [users, total] = await this.prisma.runWithTenantContext(
+      {
+        residentialId: isPlatformScope ? null : actor.activeResidentialId!,
+        isPlatformAdmin: isPlatformScope,
+        actorUserId: actor.userId,
+        reason: isPlatformScope ? 'users_list_platform_scope' : undefined,
+      },
+      async (tx) =>
+        Promise.all([
+          tx.user.findMany({
+            where,
             include: {
-              residential: { select: { id: true, name: true } },
-              memberRoles: { include: { role: true } },
+              platformAdmin: true,
+              memberships: {
+                where: membershipWhere,
+                include: {
+                  residential: { select: { id: true, name: true } },
+                  memberRoles: { include: { role: true } },
+                },
+              },
             },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.user.count({ where }),
-    ]);
+            orderBy: { createdAt: 'desc' },
+            skip,
+            take: limit,
+          }),
+          tx.user.count({ where }),
+        ]),
+    );
 
     return {
       items: users.map((u) => this.mapUserSummary(u)),
@@ -183,19 +194,29 @@ export class UsersService {
       throw new BadRequestException('Debe seleccionar un residencial activo');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      include: {
-        platformAdmin: true,
-        memberships: {
-          where: actor.isPlatformAdmin ? {} : { residentialId: actor.activeResidentialId! },
-          include: {
-            residential: { select: { id: true, name: true } },
-            memberRoles: { include: { role: true } },
-          },
-        },
+    const isPlatformScope = actor.isPlatformAdmin && !actor.activeResidentialId;
+    const user = await this.prisma.runWithTenantContext(
+      {
+        residentialId: isPlatformScope ? null : actor.activeResidentialId!,
+        isPlatformAdmin: isPlatformScope,
+        actorUserId: actor.userId,
+        reason: isPlatformScope ? 'users_find_one_platform_scope' : undefined,
       },
-    });
+      async (tx) =>
+        tx.user.findUnique({
+          where: { id },
+          include: {
+            platformAdmin: true,
+            memberships: {
+              where: actor.isPlatformAdmin ? {} : { residentialId: actor.activeResidentialId! },
+              include: {
+                residential: { select: { id: true, name: true } },
+                memberRoles: { include: { role: true } },
+              },
+            },
+          },
+        }),
+    );
 
     if (!user) {
       throw new NotFoundException('Usuario no encontrado');
@@ -240,13 +261,25 @@ export class UsersService {
   async toggleStatus(id: string, isActive: boolean, actor: RequestUser) {
     await this.findOne(id, actor);
 
-    const targetWithAllMemberships = await this.prisma.user.findUnique({
-      where: { id },
-      include: {
-        platformAdmin: true,
-        memberships: { select: { residentialId: true } },
+    // Excepción controlada y auditada: necesitamos verificar si el usuario pertenece
+    // a otros residenciales antes de permitir un cambio de estado global, sin exponer
+    // nunca los datos de esos otros residenciales al actor.
+    const targetWithAllMemberships = await this.prisma.runWithTenantContext(
+      {
+        residentialId: null,
+        isPlatformAdmin: true,
+        actorUserId: actor.userId,
+        reason: 'check_cross_tenant_user_memberships_before_global_toggle',
       },
-    });
+      async (tx) =>
+        tx.user.findUnique({
+          where: { id },
+          include: {
+            platformAdmin: true,
+            memberships: { select: { residentialId: true } },
+          },
+        }),
+    );
     if (!targetWithAllMemberships) {
       throw new NotFoundException('Usuario no encontrado');
     }

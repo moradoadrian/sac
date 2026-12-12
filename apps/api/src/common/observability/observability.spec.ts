@@ -1,5 +1,7 @@
 import { ServiceUnavailableException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { EventEmitter } from 'node:events';
+import { IS_PUBLIC_KEY, PLATFORM_ADMIN_ONLY_KEY } from '../decorators/auth.decorators';
 import { ApiMetricsService, sanitizePathForMetrics } from './api-metrics.service';
 import {
   CorrelatedRequest,
@@ -84,5 +86,15 @@ describe('Observability — CorrelationId, ApiMetrics & HealthController', () =>
 
     (prismaMock.$queryRaw as jest.Mock).mockRejectedValueOnce(new Error('DB connection lost'));
     await expect(controller.readiness()).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  it('restringe /health/metrics exclusivamente a SUPERADMIN y mantiene /health y /health/ready públicos', () => {
+    const reflector = new Reflector();
+    expect(reflector.get<boolean>(IS_PUBLIC_KEY, HealthController.prototype.check)).toBe(true);
+    expect(reflector.get<boolean>(IS_PUBLIC_KEY, HealthController.prototype.readiness)).toBe(true);
+    expect(reflector.get<boolean>(IS_PUBLIC_KEY, HealthController.prototype.getMetrics)).toBeUndefined();
+    expect(
+      reflector.get<boolean>(PLATFORM_ADMIN_ONLY_KEY, HealthController.prototype.getMetrics),
+    ).toBe(true);
   });
 });

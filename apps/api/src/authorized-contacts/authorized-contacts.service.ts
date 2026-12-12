@@ -32,52 +32,56 @@ export class AuthorizedContactsService {
       dto.validUntil,
     );
 
-    const property = await this.prisma.property.findFirst({
-      where: { id: dto.propertyId, residentialId },
-    });
-    if (!property) {
-      throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
-    }
-
-    await this.assertCanManagePropertyContact(actor, residentialId, dto.propertyId);
-
     const normalizedPhone = dto.phone.trim();
-    const duplicate = await this.prisma.authorizedContact.findUnique({
-      where: {
-        residentialId_propertyId_phone: {
-          residentialId,
-          propertyId: dto.propertyId,
-          phone: normalizedPhone,
-        },
-      },
-    });
-    if (duplicate) {
-      throw new ConflictException(
-        `Ya existe un contacto autorizado con el teléfono '${normalizedPhone}' en esta vivienda`,
-      );
-    }
-
-    // Verificar si el actor tiene membresía en este residencial para referenciar createdByUserId
     const actorHasMembership = actor.allowedResidentialIds.includes(residentialId);
 
-    const created = await this.prisma.authorizedContact.create({
-      data: {
-        residentialId,
-        propertyId: dto.propertyId,
-        fullName: dto.fullName.trim(),
-        phone: normalizedPhone,
-        email: dto.email?.trim().toLowerCase() || null,
-        relationship: dto.relationship.trim(),
-        notes: dto.notes?.trim() || null,
-        isActive: true,
-        validFrom: validFromDate ?? null,
-        validUntil: validUntilDate ?? null,
-        createdByUserId: actorHasMembership ? actor.userId : null,
+    const created = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const property = await tx.property.findFirst({
+          where: { id: dto.propertyId, residentialId },
+        });
+        if (!property) {
+          throw new NotFoundException('La vivienda especificada no pertenece a este residencial');
+        }
+
+        await this.assertCanManagePropertyContact(actor, residentialId, dto.propertyId, tx);
+
+        const duplicate = await tx.authorizedContact.findUnique({
+          where: {
+            residentialId_propertyId_phone: {
+              residentialId,
+              propertyId: dto.propertyId,
+              phone: normalizedPhone,
+            },
+          },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            `Ya existe un contacto autorizado con el teléfono '${normalizedPhone}' en esta vivienda`,
+          );
+        }
+
+        return tx.authorizedContact.create({
+          data: {
+            residentialId,
+            propertyId: dto.propertyId,
+            fullName: dto.fullName.trim(),
+            phone: normalizedPhone,
+            email: dto.email?.trim().toLowerCase() || null,
+            relationship: dto.relationship.trim(),
+            notes: dto.notes?.trim() || null,
+            isActive: true,
+            validFrom: validFromDate ?? null,
+            validUntil: validUntilDate ?? null,
+            createdByUserId: actorHasMembership ? actor.userId : null,
+          },
+          include: {
+            property: { select: { id: true, identifier: true, type: true } },
+          },
+        });
       },
-      include: {
-        property: { select: { id: true, identifier: true, type: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -109,26 +113,6 @@ export class AuthorizedContactsService {
       actor.activeRoles.includes(RoleCode.ADMIN) ||
       actor.activeRoles.includes(RoleCode.GUARD);
 
-    if (!isAdminOrGuard) {
-      const ownProperties = await this.prisma.propertyResident.findMany({
-        where: { residentialId, userId: actor.userId, isActive: true },
-        select: { propertyId: true },
-      });
-      where.propertyId = { in: ownProperties.map((p) => p.propertyId) };
-    }
-
-    if (query.propertyId) {
-      if (!isAdminOrGuard) {
-        const allowed = Array.isArray((where.propertyId as { in?: string[] })?.in)
-          ? (where.propertyId as { in: string[] }).in
-          : [];
-        if (!allowed.includes(query.propertyId)) {
-          throw new ForbiddenException('No tiene acceso a los contactos de esta vivienda');
-        }
-      }
-      where.propertyId = query.propertyId;
-    }
-
     if (query.isActive !== undefined) {
       where.isActive = query.isActive;
     }
@@ -153,18 +137,43 @@ export class AuthorizedContactsService {
       ];
     }
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.authorizedContact.findMany({
-        where,
-        include: {
-          property: { select: { id: true, identifier: true, type: true } },
-        },
-        orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
-        skip,
-        take: limit,
-      }),
-      this.prisma.authorizedContact.count({ where }),
-    ]);
+    const [items, total] = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        if (!isAdminOrGuard) {
+          const ownProperties = await tx.propertyResident.findMany({
+            where: { residentialId, userId: actor.userId, isActive: true },
+            select: { propertyId: true },
+          });
+          where.propertyId = { in: ownProperties.map((p) => p.propertyId) };
+        }
+
+        if (query.propertyId) {
+          if (!isAdminOrGuard) {
+            const allowed = Array.isArray((where.propertyId as { in?: string[] })?.in)
+              ? (where.propertyId as { in: string[] }).in
+              : [];
+            if (!allowed.includes(query.propertyId)) {
+              throw new ForbiddenException('No tiene acceso a los contactos de esta vivienda');
+            }
+          }
+          where.propertyId = query.propertyId;
+        }
+
+        return Promise.all([
+          tx.authorizedContact.findMany({
+            where,
+            include: {
+              property: { select: { id: true, identifier: true, type: true } },
+            },
+            orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
+            skip,
+            take: limit,
+          }),
+          tx.authorizedContact.count({ where }),
+        ]);
+      },
+    );
 
     return {
       items: items.map((c) => this.mapContact(c)),
@@ -177,79 +186,90 @@ export class AuthorizedContactsService {
 
   async findOne(id: string, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const contact = await this.prisma.authorizedContact.findFirst({
-      where: { id, residentialId },
-      include: {
-        property: { select: { id: true, identifier: true, type: true } },
-      },
-    });
-    if (!contact) {
-      throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
-    }
+    const contact = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.authorizedContact.findFirst({
+          where: { id, residentialId },
+          include: {
+            property: { select: { id: true, identifier: true, type: true } },
+          },
+        });
+        if (!found) {
+          throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
+        }
 
-    const isAdminOrGuard =
-      actor.isPlatformAdmin ||
-      actor.activeRoles.includes(RoleCode.ADMIN) ||
-      actor.activeRoles.includes(RoleCode.GUARD);
-    if (!isAdminOrGuard) {
-      await this.assertCanManagePropertyContact(actor, residentialId, contact.propertyId);
-    }
+        const isAdminOrGuard =
+          actor.isPlatformAdmin ||
+          actor.activeRoles.includes(RoleCode.ADMIN) ||
+          actor.activeRoles.includes(RoleCode.GUARD);
+        if (!isAdminOrGuard) {
+          await this.assertCanManagePropertyContact(actor, residentialId, found.propertyId, tx);
+        }
+        return found;
+      },
+    );
 
     return this.mapContact(contact);
   }
 
   async update(id: string, dto: UpdateAuthorizedContactDto, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.authorizedContact.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
-    }
+    const updated = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const existing = await tx.authorizedContact.findFirst({
+          where: { id, residentialId },
+        });
+        if (!existing) {
+          throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
+        }
 
-    await this.assertCanManagePropertyContact(actor, residentialId, existing.propertyId);
+        await this.assertCanManagePropertyContact(actor, residentialId, existing.propertyId, tx);
 
-    const effectiveValidFrom = dto.validFrom !== undefined ? dto.validFrom : existing.validFrom;
-    const effectiveValidUntil = dto.validUntil !== undefined ? dto.validUntil : existing.validUntil;
-    parseAndValidateValidityRange(effectiveValidFrom, effectiveValidUntil);
-    const { validFromDate, validUntilDate } = parseAndValidateValidityRange(
-      dto.validFrom,
-      dto.validUntil,
-    );
-
-    if (dto.phone && dto.phone.trim() !== existing.phone) {
-      const dup = await this.prisma.authorizedContact.findUnique({
-        where: {
-          residentialId_propertyId_phone: {
-            residentialId,
-            propertyId: existing.propertyId,
-            phone: dto.phone.trim(),
-          },
-        },
-      });
-      if (dup) {
-        throw new ConflictException(
-          `Ya existe otro contacto autorizado con el teléfono '${dto.phone.trim()}' en esta vivienda`,
+        const effectiveValidFrom = dto.validFrom !== undefined ? dto.validFrom : existing.validFrom;
+        const effectiveValidUntil = dto.validUntil !== undefined ? dto.validUntil : existing.validUntil;
+        parseAndValidateValidityRange(effectiveValidFrom, effectiveValidUntil);
+        const { validFromDate, validUntilDate } = parseAndValidateValidityRange(
+          dto.validFrom,
+          dto.validUntil,
         );
-      }
-    }
 
-    const updated = await this.prisma.authorizedContact.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: {
-        fullName: dto.fullName?.trim(),
-        phone: dto.phone?.trim(),
-        email: dto.email !== undefined ? dto.email.trim().toLowerCase() || null : undefined,
-        relationship: dto.relationship?.trim(),
-        notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
-        isActive: dto.isActive,
-        validFrom: validFromDate,
-        validUntil: validUntilDate,
+        if (dto.phone && dto.phone.trim() !== existing.phone) {
+          const dup = await tx.authorizedContact.findUnique({
+            where: {
+              residentialId_propertyId_phone: {
+                residentialId,
+                propertyId: existing.propertyId,
+                phone: dto.phone.trim(),
+              },
+            },
+          });
+          if (dup) {
+            throw new ConflictException(
+              `Ya existe otro contacto autorizado con el teléfono '${dto.phone.trim()}' en esta vivienda`,
+            );
+          }
+        }
+
+        return tx.authorizedContact.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: {
+            fullName: dto.fullName?.trim(),
+            phone: dto.phone?.trim(),
+            email: dto.email !== undefined ? dto.email.trim().toLowerCase() || null : undefined,
+            relationship: dto.relationship?.trim(),
+            notes: dto.notes !== undefined ? dto.notes.trim() || null : undefined,
+            isActive: dto.isActive,
+            validFrom: validFromDate,
+            validUntil: validUntilDate,
+          },
+          include: {
+            property: { select: { id: true, identifier: true, type: true } },
+          },
+        });
       },
-      include: {
-        property: { select: { id: true, identifier: true, type: true } },
-      },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -265,22 +285,28 @@ export class AuthorizedContactsService {
 
   async toggleStatus(id: string, isActive: boolean, actor: RequestUser) {
     const residentialId = this.tenantPolicy.resolveRequiredResidentialId(actor);
-    const existing = await this.prisma.authorizedContact.findFirst({
-      where: { id, residentialId },
-    });
-    if (!existing) {
-      throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
-    }
+    const { existing, updated } = await this.prisma.runWithTenantContext(
+      { residentialId, isPlatformAdmin: false, actorUserId: actor.userId },
+      async (tx) => {
+        const found = await tx.authorizedContact.findFirst({
+          where: { id, residentialId },
+        });
+        if (!found) {
+          throw new NotFoundException('Contacto autorizado no encontrado en este residencial');
+        }
 
-    await this.assertCanManagePropertyContact(actor, residentialId, existing.propertyId);
+        await this.assertCanManagePropertyContact(actor, residentialId, found.propertyId, tx);
 
-    const updated = await this.prisma.authorizedContact.update({
-      where: { id_residentialId: { id, residentialId } },
-      data: { isActive },
-      include: {
-        property: { select: { id: true, identifier: true, type: true } },
+        const saved = await tx.authorizedContact.update({
+          where: { id_residentialId: { id, residentialId } },
+          data: { isActive },
+          include: {
+            property: { select: { id: true, identifier: true, type: true } },
+          },
+        });
+        return { existing: found, updated: saved };
       },
-    });
+    );
 
     await this.auditService.log({
       residentialId,
@@ -306,11 +332,12 @@ export class AuthorizedContactsService {
     actor: RequestUser,
     residentialId: string,
     propertyId: string,
+    tx: Prisma.TransactionClient,
   ): Promise<void> {
     if (actor.isPlatformAdmin || actor.activeRoles.includes(RoleCode.ADMIN)) {
       return;
     }
-    const residentLink = await this.prisma.propertyResident.findFirst({
+    const residentLink = await tx.propertyResident.findFirst({
       where: { residentialId, propertyId, userId: actor.userId, isActive: true },
     });
     if (!residentLink) {

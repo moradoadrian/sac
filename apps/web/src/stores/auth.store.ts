@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import type { AuthenticatedUser, PermissionCode, ResidentialDto, RoleCode } from '@sac/shared-types';
 import { authService, type LoginPayload } from '@/services/auth.service';
 import { residentialsService } from '@/services/residentials.service';
+import { pushService } from '@/services/push.service';
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<AuthenticatedUser | null>(null);
@@ -104,6 +105,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout(): Promise<void> {
     try {
+      // Revoca de forma segura la suscripción Web Push de este dispositivo antes de cerrar sesión
+      await pushService.unsubscribeCurrentDevice().catch(() => undefined);
       await authService.logout();
     } finally {
       user.value = null;
