@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+  push:
+    branches:
+      - main
+      - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-api:
+    name: API (Typecheck, Test & Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @sac/shared-types
+        run: pnpm --filter @sac/shared-types build
+
+      - name: Generate Prisma Client
+        run: pnpm --filter @sac/api prisma:generate
+
+      - name: Typecheck @sac/shared-types and @sac/api
+        run: |
+          pnpm --filter @sac/shared-types typecheck
+          pnpm --filter @sac/api typecheck
+
+      - name: Run @sac/api unit and integration tests
+        run: pnpm --filter @sac/api test -- --ci
+
+      - name: Build @sac/api
+        run: pnpm --filter @sac/api build
+
+  ci-web:
+    name: Web (Typecheck, Test & Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @sac/shared-types
+        run: pnpm --filter @sac/shared-types build
+
+      - name: Typecheck @sac/web
+        run: pnpm --filter @sac/web typecheck
+
+      - name: Run @sac/web tests
+        run: pnpm --filter @sac/web test
+
+      - name: Build @sac/web
+        env:
+          VITE_API_URL: https://ci.sac.local/api/v1
+        run: pnpm --filter @sac/web build
+
+  quality-gate:
+    name: CI Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - ci-api
+      - ci-web
+    if: always()
+    steps:
+      - name: Verify required CI jobs passed
+        env:
+          API_RESULT: ${{ needs.ci-api.result }}
+          WEB_RESULT: ${{ needs.ci-web.result }}
+        run: |
+          echo "ci-api: ${API_RESULT}"
+          echo "ci-web: ${WEB_RESULT}"
+          if [ "${API_RESULT}" != "success" ] || [ "${WEB_RESULT}" != "success" ]; then
+            echo "CI Quality Gate failed: both API and Web jobs must succeed."
+            exit 1
+          fi
+          echo "CI Quality Gate passed."
