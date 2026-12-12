@@ -50,7 +50,7 @@ jobs:
           pnpm --filter @sac/api typecheck
 
       - name: Run @sac/api unit and integration tests
-        run: pnpm --filter @sac/api test -- --ci
+        run: pnpm --filter @sac/api test
 
       - name: Build @sac/api
         run: pnpm --filter @sac/api build

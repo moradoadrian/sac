@@ -46,7 +46,7 @@ Definido en [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), se ejecut
    - `pnpm --filter @sac/api prisma:generate`
    - `pnpm --filter @sac/shared-types typecheck`
    - `pnpm --filter @sac/api typecheck`
-   - `pnpm --filter @sac/api test -- --ci`
+   - `pnpm --filter @sac/api test`
    - `pnpm --filter @sac/api build`
 3. **`Web (Typecheck, Test & Build)`**:
    - `pnpm --filter @sac/shared-types build`
