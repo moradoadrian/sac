@@ -1,172 +1,158 @@
-# SAC — Flujo de Trabajo Git, CI/CD y Despliegues
+# SAC — Referencia rápida: Git, CI/CD y despliegues
 
-Este documento define el flujo oficial de trabajo en Git para el repositorio `moradoadrian/sac`, las reglas de protección de ramas, el pipeline de GitHub Actions y la relación con **Railway**, **Vercel** y **Neon PostgreSQL**.
+Resumen de una página del flujo de trabajo de `moradoadrian/sac`.
+**Manual completo, con explicaciones, solución de problemas y ejercicios:** [`docs/DEVELOPER_GIT_WORKFLOW_GUIDE.md`](./DEVELOPER_GIT_WORKFLOW_GUIDE.md).
 
 ---
 
-## 1. Estrategia de ramas
+## 1. Ramas
 
-| Rama | Propósito | Rama de origen | Destino de PR | Despliegue automático |
+| Tipo de trabajo | Rama de origen | Rama nueva | PR destino | Método de merge |
 |---|---|---|---|---|
-| `main` | Producción estable y auditable (**protegida**) | — | — | Railway `production` (`@sac/api`) + Vercel `Production` (`sac-web`) |
-| `staging` | Integración continua y QA (**protegida**) | `main` | PR hacia `main` (release) | Railway `staging` (`@sac/api`) + Vercel `Preview` (`sac-web`) |
-| `feature/*` | Nuevas funcionalidades | `staging` | PR hacia `staging` | Vercel `Preview` (por PR) |
-| `fix/*` | Correcciones no urgentes | `staging` | PR hacia `staging` | Vercel `Preview` (por PR) |
-| `hotfix/*` | Correcciones críticas de producción | `main` | PR hacia `main` + backport PR hacia `staging` | Vercel `Preview` (por PR) |
-| `chore/*` / `docs/*` | Infraestructura, CI y documentación | `staging` | PR hacia `staging` | Según `watchPatterns` |
+| Nueva funcionalidad | `staging` | `feature/*` | `staging` | Squash and merge |
+| Corrección normal | `staging` | `fix/*` | `staging` | Squash and merge |
+| Mantenimiento / docs / CI | `staging` | `chore/*` (o `docs/*`) | `staging` | Squash and merge |
+| Error crítico de producción | **`main`** | `hotfix/*` | **`main`** | Squash and merge |
+| Backport de hotfix | `staging` + `git merge origin/main` | `chore/backport-*` | `staging` | **Create a merge commit** |
+| Release | — | — (`staging`) | `main` | **Create a merge commit** |
+| Sincronización tras release | `staging` + `git merge origin/main` | `chore/sync-main-*` | `staging` | **Create a merge commit** |
 
-### Convenciones de nombres
-- `feature/modulo-descripcion-corta` (ej. `feature/invitations-bulk-revoke`)
-- `fix/modulo-descripcion-corta` (ej. `fix/access-control-exit-validation`)
-- `hotfix/descripcion-critica` (ej. `hotfix/csrf-cookie-samesite`)
-- `chore/descripcion-corta` (ej. `chore/git-workflow-ci`)
+- Nombres en inglés y `kebab-case`: `feature/qr-invitations`, `fix/notification-counter`, `hotfix/authentication-failure`, `chore/update-dependencies`.
+- Nunca desarrolles en `main` ni en `staging`; nunca crees una rama desde otra feature.
+- Backport, release y sincronización **siempre con merge commit**: si no, `main` y `staging` dejan de compartir historia y el siguiente release queda bloqueado por la regla de rama actualizada.
 
----
-
-## 2. Reglas de protección de ramas (`main` y `staging`)
-
-Tanto `main` como `staging` tienen protección activa en GitHub:
-- **Push directo prohibido** (incluso para administradores: `enforce_admins: true`).
-- **Pull Request obligatorio** para cualquier integración.
-- **Checks de CI obligatorios** en verde antes de poder hacer merge:
-  - `CI Quality Gate` (valida `API (Typecheck, Test & Build)` y `Web (Typecheck, Test & Build)`).
-- **Rama actualizada obligatoria** (`strict: true`): el PR debe estar al día con la rama destino antes del merge.
-- **Prohibido `force push`** (`allow_force_pushes: false`) y **prohibida eliminación de rama** (`allow_deletions: false`).
-- **Aprobaciones requeridas:** configurado en `0` mientras se trabaje de forma individual (mantiene PR obligatorio, CI obligatorio y bloqueo de push directo). Al incorporar un segundo desarrollador/revisor, elevar a `1`.
+Detalle: [manual §3–4](./DEVELOPER_GIT_WORKFLOW_GUIDE.md#3-estrategia-de-ramas).
 
 ---
 
-## 3. Pipeline CI (GitHub Actions)
+## 2. Protección de `main` y `staging` (verificada 2026-12-11)
 
-Definido en [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), se ejecuta automáticamente en cada `pull_request` y `push` hacia `main` o `staging`:
-
-1. Instalación reproducible: Node 22 + `pnpm@10.6.5` (`pnpm install --frozen-lockfile`).
-2. **`API (Typecheck, Test & Build)`**:
-   - `pnpm --filter @sac/shared-types build`
-   - `pnpm --filter @sac/api prisma:generate`
-   - `pnpm --filter @sac/shared-types typecheck`
-   - `pnpm --filter @sac/api typecheck`
-   - `pnpm --filter @sac/api test`
-   - `pnpm --filter @sac/api build`
-3. **`Web (Typecheck, Test & Build)`**:
-   - `pnpm --filter @sac/shared-types build`
-   - `pnpm --filter @sac/web typecheck`
-   - `pnpm --filter @sac/web test`
-   - `pnpm --filter @sac/web build`
-4. **`CI Quality Gate`**: falla explícitamente si cualquiera de los dos jobs anteriores no termina en `success`.
-
-> Las pruebas E2E (`pnpm --filter @sac/api test:e2e`) requieren conexión a Neon `development`/`staging` y se ejecutan de forma controlada antes de cada release, nunca contra Neon `production`.
+- PR obligatorio (0 aprobaciones requeridas mientras trabajes solo; subir a 1 con un segundo desarrollador).
+- Check obligatorio: **`CI Quality Gate`**.
+- Rama actualizada obligatoria (`strict: true`).
+- `enforce_admins: true`; force push y borrado prohibidos.
+- El borrado automático de ramas tras el merge está desactivado: bórralas tú (o usa `gh pr merge --delete-branch`).
 
 ---
 
-## 4. Mapeo de despliegues (Railway, Vercel y Neon)
+## 3. CI (`.github/workflows/ci.yml`)
 
-| Componente | `staging` | `main` (Producción) |
+Se ejecuta en PR hacia `main`/`staging` y en push a `main`/`staging` (sin filtro de rutas).
+
+| Check | Contenido |
+|---|---|
+| `API (Typecheck, Test & Build)` | build `shared-types` → `prisma:generate` → typecheck → `pnpm --filter @sac/api test` → build |
+| `Web (Typecheck, Test & Build)` | build `shared-types` → typecheck → `pnpm --filter @sac/web test` → build |
+| **`CI Quality Gate`** | Verde solo si los dos anteriores terminan en `success`. Único check obligatorio. |
+
+Las E2E (`pnpm test:api:e2e`) no corren en CI: se ejecutan en local contra Neon `development`/`staging`, nunca contra `production`.
+
+---
+
+## 4. Despliegues
+
+| Componente | Rama `staging` | Rama `main` |
 |---|---|---|
-| **Backend Railway (`@sac/api`)** | Entorno `staging` → rama `staging` (`checkSuites: true`) | Entorno `production` → rama `main` (`checkSuites: true`) |
-| **Frontend Vercel (`sac-web`)** | `Preview` (alias de rama `staging`) | `Production` (`Production Branch: main`) |
-| **Base de datos Neon** | Rama `development` / `staging` | Rama `production` (migraciones controladas con `prisma migrate deploy`) |
+| Railway `@sac/api` (proyecto `amused-radiance`) | Entorno `staging` (espera CI verde) y entorno `development` (sin esperar CI) | Entorno `production` (espera CI verde) |
+| Vercel `sac-web` | Preview, alias `sac-web-git-staging-...vercel.app` | Production |
+| Neon | Rama `staging` | Rama `production` (migraciones controladas, manuales) |
 
-> **Regla crítica de Railway CLI:** nunca usar `railway service source connect --branch <rama>` para cambiar un solo entorno, ya que actualiza la rama en todos los entornos del servicio. Para ajustes por entorno usar la mutación GraphQL `deploymentTriggerUpdate` con el ID de trigger del entorno específico.
+- Railway despliega la API solo si el commit toca sus `watchPatterns` (`railway.json`); si no, el deployment queda `SKIPPED`, lo cual es normal.
+- Vercel crea un Preview en cada push de cualquier rama distinta de `main`.
+- Regla de Railway CLI: no usar `railway service source connect --branch <rama>`; cambia la rama en **todos** los entornos del servicio.
+
+Hallazgos pendientes de la auditoría (API de producción en `CRASHED`, `VITE_API_URL` compartida entre Production y Preview, etc.): [manual §1.6](./DEVELOPER_GIT_WORKFLOW_GUIDE.md#16-discrepancias-encontradas-y-propuestas).
 
 ---
 
-## 5. Flujo de trabajo diario
+## 5. Comandos del día a día (PowerShell)
 
-### A. Desarrollar una funcionalidad (`feature/*`) o corrección (`fix/*`)
+### Funcionalidad o corrección
 
 ```powershell
-# 1. Actualizar staging localmente
-git checkout staging
+git status
+git switch staging
 git pull origin staging
+git switch -c feature/nombre-corto
 
-# 2. Crear rama de trabajo desde staging
-git checkout -b feature/nombre-corto
-
-# 3. Implementar cambios y validar localmente antes de subir
+# ... desarrollar ...
 pnpm --filter @sac/shared-types build
 pnpm --filter @sac/api prisma:generate
-pnpm -r typecheck
+pnpm typecheck
 pnpm --filter @sac/api test
 pnpm --filter @sac/web test
 pnpm --filter @sac/api build
 pnpm --filter @sac/web build
 
-# 4. Confirmar y subir
-git status
 git add <archivos>
-git commit -m "feat(modulo): descripcion clara del cambio"
+git commit -m "feat(modulo): descripcion clara"
 git push -u origin feature/nombre-corto
-
-# 5. Abrir Pull Request hacia staging
 gh pr create --base staging --head feature/nombre-corto --fill
-```
+gh pr checks --watch
+gh pr merge --squash --delete-branch
 
-Una vez que **`CI Quality Gate`** esté en verde:
-1. Revisar el diff y el Preview de Vercel del PR.
-2. Hacer merge del PR hacia `staging` (preferir *Squash and merge* para features/fixes).
-3. Esperar a que Railway `staging` y Vercel `Preview` completen el despliegue.
-4. Ejecutar verificación en staging (`infrastructure/scripts/verify-staging.ps1`).
-5. Eliminar la rama de trabajo local y remota.
-
----
-
-### B. Release a producción (`staging` → `main`)
-
-Realizar un release únicamente después de validar QA y verificaciones en `staging`:
-
-```powershell
-# 1. Verificar estado de staging
-git checkout staging
+git switch staging
 git pull origin staging
-
-# 2. Abrir PR de release de staging hacia main
-gh pr create --base main --head staging --title "release: vX.Y.Z" --body "Resumen de cambios validados en staging"
+.\infrastructure\scripts\verify-staging.ps1
 ```
 
-Reglas para releases:
-- Usar **Create a merge commit** (NO squash) al integrar `staging` en `main`, para preservar la historia compartida entre ambas ramas y evitar conflictos falsos en siguientes releases.
-- Confirmar que **`CI Quality Gate`** pase en verde antes del merge.
-- Si el release incluye migraciones Prisma aditivas, aplicar `prisma migrate deploy` de manera controlada y respaldada siguiendo [`docs/PRODUCTION_READINESS.md`](./PRODUCTION_READINESS.md).
-- Etiquetar la versión tras el merge (`git tag -a vX.Y.Z -m "Release vX.Y.Z"` y `git push origin vX.Y.Z`).
-
----
-
-### C. Hotfix urgente de producción (`hotfix/*`)
-
-Usar únicamente para incidencias críticas en producción que no pueden esperar al ciclo normal de `staging`:
+### Hotfix + backport
 
 ```powershell
-# 1. Crear rama desde main actualizado
-git checkout main
+git switch main
 git pull origin main
-git checkout -b hotfix/descripcion-critica
-
-# 2. Aplicar corrección mínima, probar localmente y subir
-git commit -m "fix(modulo): correccion critica en produccion"
+git switch -c hotfix/descripcion-critica
+# ... corrección mínima + pruebas ...
 git push -u origin hotfix/descripcion-critica
+gh pr create --base main --head hotfix/descripcion-critica --fill
+gh pr checks --watch
+gh pr merge --squash --delete-branch
 
-# 3. Abrir PR urgente hacia main
-gh pr create --base main --head hotfix/descripcion-critica --title "hotfix: descripcion critica"
+# Backport inmediato
+git fetch origin
+git switch staging
+git pull origin staging
+git switch -c chore/backport-descripcion-critica
+git merge origin/main
+git push -u origin chore/backport-descripcion-critica
+gh pr create --base staging --head chore/backport-descripcion-critica --fill
+gh pr checks --watch
+gh pr merge --merge --delete-branch          # merge commit
 ```
 
-Inmediatamente después de mergear el hotfix a `main` y verificar producción, **propagar el cambio a `staging`** (backport) para evitar regresiones:
+### Release `staging` → `main`
 
 ```powershell
-git checkout staging
+git fetch origin
+git log --oneline --no-merges origin/main..origin/staging   # qué se libera
+git log --oneline origin/staging..origin/main               # debe estar vacío
+gh pr create --base main --head staging --title "release: vX.Y.Z" --body "Resumen validado en staging"
+gh pr checks --watch
+gh pr merge --merge                                          # merge commit; NUNCA --delete-branch
+
+git fetch origin
+git tag -a vX.Y.Z origin/main -m "Release vX.Y.Z"
+git push origin vX.Y.Z
+
+# Sincronizar main → staging
+git switch staging
 git pull origin staging
-git checkout -b chore/backport-hotfix-descripcion
+git switch -c chore/sync-main-vX.Y.Z
 git merge origin/main
-git push -u origin chore/backport-hotfix-descripcion
-gh pr create --base staging --head chore/backport-hotfix-descripcion --title "chore: backport hotfix a staging"
+git push -u origin chore/sync-main-vX.Y.Z
+gh pr create --base staging --head chore/sync-main-vX.Y.Z --fill
+gh pr merge --merge --delete-branch
 ```
+
+Un merge a `main` despliega producción: libera solo por decisión explícita, nunca solo porque el CI esté verde. Si el release incluye migraciones, aplícalas en producción **antes** del merge con el procedimiento controlado ([manual §11.8.4](./DEVELOPER_GIT_WORKFLOW_GUIDE.md#1184-procedimiento-controlado-para-producción)).
 
 ---
 
-## 6. Reglas operativas permanentes
+## 6. Reglas permanentes
 
-1. Nunca hacer push directo ni `force push` a `main` o `staging`.
-2. Nunca commitear archivos `.env`, tokens, claves VAPID, `JWT_SECRET` ni cadenas `DATABASE_URL`.
-3. Nunca ejecutar `prisma migrate dev` ni migraciones destructivas contra `staging` o `production`.
-4. Nunca apuntar pruebas locales o scripts de QA a Neon `production`.
-5. Mantener secretos estrictamente aislados por entorno (desarrollo ≠ staging ≠ producción).
+1. Nada de push directo ni `force push` a `main` o `staging`.
+2. Nunca commitear `.env`, tokens, claves VAPID, `JWT_SECRET` ni cadenas `DATABASE_URL`. Si ocurre, **rota el secreto** (el repositorio es público).
+3. `prisma migrate dev` solo contra Neon `development`; nunca migraciones destructivas sin revisión explícita.
+4. Nunca apuntar pruebas locales, E2E o scripts de QA a Neon `production`.
+5. Secretos aislados por entorno (development ≠ staging ≠ production); variables de producción solo en el ámbito Production de Vercel.
+6. Commits con [Conventional Commits](./DEVELOPER_GIT_WORKFLOW_GUIDE.md#12-convenciones-de-commits).
